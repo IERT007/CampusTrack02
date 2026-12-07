@@ -67,7 +67,7 @@ fun triggerHapticFeedback(context: Context, isHeavy: Boolean = false) {
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(18.dp),
+    shape: Shape = RoundedCornerShape(20.dp),
     backgroundColor: Color = Color.Unspecified,
     borderColors: List<Color>? = null,
     borderWidth: Dp = 0.5.dp,
@@ -77,7 +77,6 @@ fun GlassCard(
 ) {
     val context = LocalContext.current
     val colors = CaliperTheme.colors
-    val resolvedBorder = borderColors ?: listOf(colors.border, Color.Transparent)
 
     val interactiveModifier = if (onClick != null) {
         Modifier.tactilePressEffect(context) {
@@ -85,29 +84,16 @@ fun GlassCard(
         }
     } else Modifier
 
-    val fillBrush = if (backgroundColor != Color.Unspecified) {
-        Brush.verticalGradient(
-            colors = listOf(
-                backgroundColor,
-                colors.surface.copy(alpha = 0.90f)
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(
-                colors.surfaceVariant.copy(alpha = 0.92f),
-                colors.surface.copy(alpha = 0.94f)
-            )
-        )
-    }
+    val fill = if (backgroundColor != Color.Unspecified) backgroundColor else colors.surface
 
+    // ColorOS minimal discipline: enforce clean 0.5dp neutral hairline border (avoid neon outlines)
     Box(
         modifier = modifier
             .clip(shape)
-            .background(fillBrush)
+            .background(fill)
             .border(
-                width = borderWidth,
-                brush = Brush.verticalGradient(colors = resolvedBorder),
+                width = 0.5.dp,
+                color = colors.border,
                 shape = shape
             )
             .then(interactiveModifier)
@@ -125,21 +111,13 @@ fun GlassSurface(
     content: @Composable BoxScope.() -> Unit
 ) {
     val colors = CaliperTheme.colors
-    val resolvedBorder = borderColors ?: listOf(colors.border, Color.Transparent)
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        colors.surfaceVariant.copy(alpha = 0.92f),
-                        colors.surface.copy(alpha = 0.94f)
-                    )
-                )
-            )
+            .background(colors.surface)
             .border(
                 width = 0.5.dp,
-                brush = Brush.verticalGradient(resolvedBorder),
+                color = colors.border,
                 shape = shape
             ),
         content = content

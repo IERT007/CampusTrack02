@@ -32,6 +32,7 @@ import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.AttendanceLogEntity
 import com.example.data.local.entity.DailyDayStatusEntity
+import com.example.data.local.entity.ExamEntity
 import com.example.data.local.entity.ExtraSlotEntity
 import com.example.data.local.entity.HolidayRangeEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
@@ -75,13 +76,15 @@ fun resolveScheduledClassesForDate(
     extraSlots: List<ExtraSlotEntity>,
     overrides: List<RescheduleOverrideEntity>,
     subjects: List<SubjectEntity>,
-    includeRegularSlots: Boolean
+    includeRegularSlots: Boolean,
+    exams: List<ExamEntity> = emptyList()
 ): List<UpcomingScheduledClassPreview> {
     val dateStr = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
     val dayOfWeek = date.dayOfWeek.value
+    val isExamDay = exams.any { it.date == dateStr }
 
-    val regularList = if (includeRegularSlots && dayOfWeek in 1..6) {
-        allSlots.filter { it.dayOfWeek == dayOfWeek }.map { slot ->
+    val regularList = if (includeRegularSlots && !isExamDay && dayOfWeek in 1..6) {
+        allSlots.filter { it.dayOfWeek == dayOfWeek && it.isEffectiveOn(dateStr) }.map { slot ->
             val sub = subjects.find { it.id == slot.subjectId }
             val override = overrides.find { it.slotId == slot.id && it.date == dateStr }
             UpcomingScheduledClassPreview(
@@ -224,8 +227,8 @@ fun InteractiveAuditCalendar(
         ) {
             AuditLegendChip("● Present", colors.safeGreen)
             AuditLegendChip("● Partial", colors.warnAmber)
-            AuditLegendChip("● All Cancel", colors.dangerRed.copy(alpha = 0.78f))
             AuditLegendChip("● Bunked", colors.dangerRed)
+            AuditLegendChip("◆ Exam", colors.primaryAccent)
             AuditLegendChip("○ Off/Hol", colors.offSlate)
         }
     }
@@ -314,6 +317,8 @@ fun MonthGrid(
     val logs by viewModel.logs.collectAsState()
     val holidays by viewModel.holidayRanges.collectAsState()
     val dayStatuses by viewModel.dayStatuses.collectAsState()
+    val exams by viewModel.exams.collectAsState()
+    val examDates = remember(exams) { exams.map { it.date }.toSet() }
     val today = remember { LocalDate.now() }
 
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
@@ -344,8 +349,10 @@ fun MonthGrid(
 
                     if (dayNum in 1..daysInMonth) {
                         val cellDate = month.atDay(dayNum)
+                        val cellDateStr = cellDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
                         val isToday = cellDate.isEqual(today)
                         val isSelected = cellDate.isEqual(selectedDate)
+                        val hasExam = cellDateStr in examDates
                         val state = evaluateDayAttendanceState(cellDate, logs, holidays, dayStatuses)
 
                         val dotColor = when (state) {
@@ -357,33 +364,31 @@ fun MonthGrid(
                             DayAttendanceState.UNRECORDED -> Color.Transparent
                         }
 
-                        val baseCellBg = when (state) {
-                            DayAttendanceState.FULL_PRESENT -> colors.safeGreen.copy(alpha = 0.16f)
-                            DayAttendanceState.PARTIAL_CANCELLED -> colors.warnAmber.copy(alpha = 0.16f)
-                            DayAttendanceState.ALL_CANCELLED -> colors.dangerRed.copy(alpha = 0.14f)
-                            DayAttendanceState.COLLEGE_OFF_HOLIDAY -> colors.offSlate.copy(alpha = 0.20f)
-                            DayAttendanceState.BUNKED -> colors.dangerRed.copy(alpha = 0.18f)
-                            DayAttendanceState.UNRECORDED -> colors.textPrimary.copy(alpha = 0.03f)
+                        val baseCellBg = when {
+                            hasExam -> colors.primaryAccent.copy(alpha = 0.14f)
+                            state == DayAttendanceState.FULL_PRESENT -> colors.safeGreen.copy(alpha = 0.14f)
+                            state == DayAttendanceState.PARTIAL_CANCELLED -> colors.warnAmber.copy(alpha = 0.14f)
+                            state == DayAttendanceState.ALL_CANCELLED -> colors.dangerRed.copy(alpha = 0.12f)
+                            state == DayAttendanceState.COLLEGE_OFF_HOLIDAY -> colors.offSlate.copy(alpha = 0.16f)
+                            state == DayAttendanceState.BUNKED -> colors.dangerRed.copy(alpha = 0.15f)
+                            else -> colors.surfaceVariant.copy(alpha = 0.55f)
                         }
 
-                        // Moving selection glow follows whichever cell the user taps (past, present, or future).
-                        // LocalDate.now() receives ONLY a subtle neutral outline when not selected.
                         val cellBg = if (isSelected) {
-                            colors.primaryAccent.copy(alpha = 0.20f)
+                            colors.primaryAccent.copy(alpha = 0.22f)
                         } else {
                             baseCellBg
                         }
 
                         val borderColor = when {
                             isSelected -> colors.primaryAccent
-                            isToday -> colors.textPrimary.copy(alpha = 0.35f)
-                            state == DayAttendanceState.COLLEGE_OFF_HOLIDAY -> colors.offSlate.copy(alpha = 0.35f)
-                            dotColor != Color.Transparent -> dotColor.copy(alpha = 0.35f)
+                            isToday -> colors.textPrimary.copy(alpha = 0.4f)
+                            hasExam -> colors.primaryAccent.copy(alpha = 0.45f)
                             else -> colors.border.copy(alpha = 0.35f)
                         }
 
                         val borderWidth = when {
-                            isSelected -> 1.6.dp
+                            isSelected -> 1.5.dp
                             isToday -> 1.0.dp
                             else -> 0.5.dp
                         }
@@ -393,25 +398,25 @@ fun MonthGrid(
                                 .weight(1f)
                                 .padding(2.dp)
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(cellBg)
                                 .border(
                                     width = borderWidth,
                                     color = borderColor,
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable {
                                     CaliperSoundManager.playSnap(view)
                                     CaliperHapticManager.tick(context)
                                     onDateSelected(cellDate)
                                 }
-                                .testTag("calendar_cell_${cellDate.format(DateTimeFormatter.ISO_LOCAL_DATE)}"),
+                                .testTag("calendar_cell_$cellDateStr"),
                             contentAlignment = Alignment.Center
                         ) {
                             if (state == DayAttendanceState.ALL_CANCELLED || state == DayAttendanceState.COLLEGE_OFF_HOLIDAY) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     drawLine(
-                                        color = dotColor.copy(alpha = 0.45f),
+                                        color = dotColor.copy(alpha = 0.4f),
                                         start = Offset(size.width * 0.18f, size.height * 0.82f),
                                         end = Offset(size.width * 0.82f, size.height * 0.18f),
                                         strokeWidth = 1.3f
@@ -425,18 +430,33 @@ fun MonthGrid(
                             ) {
                                 Text(
                                     text = "$dayNum",
-                                    color = if (isSelected) colors.primaryAccent else colors.textPrimary,
+                                    color = if (isSelected || hasExam) colors.primaryAccent else colors.textPrimary,
                                     fontSize = 12.sp,
-                                    fontWeight = if (isSelected || isToday || dotColor != Color.Transparent) FontWeight.Bold else FontWeight.Normal
+                                    fontWeight = if (isSelected || isToday || hasExam || dotColor != Color.Transparent) FontWeight.Bold else FontWeight.Normal
                                 )
-                                if (dotColor != Color.Transparent) {
+                                if (dotColor != Color.Transparent || hasExam) {
                                     Spacer(modifier = Modifier.height(2.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .size(4.dp)
-                                            .clip(CircleShape)
-                                            .background(dotColor)
-                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (hasExam) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(RoundedCornerShape(1.dp))
+                                                    .background(colors.primaryAccent)
+                                            )
+                                        }
+                                        if (dotColor != Color.Transparent) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -519,10 +539,12 @@ fun DaySummaryModal(
     val overrides by viewModel.rescheduleOverrides.collectAsState()
     val holidays by viewModel.holidayRanges.collectAsState()
     val dayStatuses by viewModel.dayStatuses.collectAsState()
+    val exams by viewModel.exams.collectAsState()
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
 
     val dayLogs = remember(logs, dateStr) { logs.filter { it.date == dateStr } }
+    val dayExams = remember(exams, dateStr) { exams.filter { it.date == dateStr }.sortedBy { it.startTime } }
     val isSunday = (date.dayOfWeek.value == 7)
     val holidayObj = holidays.find { dateStr >= it.startDate && dateStr <= it.endDate }
     val isHoliday = (holidayObj != null)
@@ -533,7 +555,7 @@ fun DaySummaryModal(
     val isOutsideSemester = isPreSemester || isPostSemester
     val isFutureHolidayOrOff = isFutureDate && (isSunday || isHoliday || isStatusOff || isOutsideSemester)
 
-    val upcomingClasses = remember(date, allSlots, extraSlots, overrides, subjects, isFutureHolidayOrOff, isOutsideSemester) {
+    val upcomingClasses = remember(date, allSlots, extraSlots, overrides, subjects, exams, isFutureHolidayOrOff, isOutsideSemester) {
         if (isFutureDate) {
             resolveScheduledClassesForDate(
                 date = date,
@@ -541,7 +563,8 @@ fun DaySummaryModal(
                 extraSlots = extraSlots,
                 overrides = overrides,
                 subjects = subjects,
-                includeRegularSlots = !isFutureHolidayOrOff && !isOutsideSemester
+                includeRegularSlots = !isFutureHolidayOrOff && !isOutsideSemester,
+                exams = exams
             )
         } else {
             emptyList()
@@ -592,8 +615,53 @@ fun DaySummaryModal(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                if (dayExams.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        dayExams.forEach { exam ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.primaryAccent.copy(alpha = 0.12f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = exam.subjectName,
+                                        color = colors.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${exam.startTime} - ${exam.endTime} • ${exam.room}",
+                                        color = colors.textSecondary,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(colors.primaryAccent)
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = exam.examType.uppercase(),
+                                        color = colors.onPrimaryAccent,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
                 if (isFutureDate) {
                     val (futureTitle, futureColor) = when {
+                        dayExams.isNotEmpty() -> "Exam Day • Regular Classes Suspended" to colors.primaryAccent
                         isFutureHolidayOrOff -> {
                             val reason = when {
                                 isHoliday -> "Declared Holiday / Off (${holidayObj?.title ?: "Holiday"})"
@@ -610,9 +678,8 @@ fun DaySummaryModal(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(futureColor.copy(alpha = 0.15f))
-                            .border(0.5.dp, futureColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(futureColor.copy(alpha = 0.14f))
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
@@ -623,21 +690,23 @@ fun DaySummaryModal(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     if (upcomingClasses.isEmpty()) {
-                        Text(
-                            text = when {
-                                isHoliday -> "Institutional holiday declared: ${holidayObj?.title ?: "Campus Closed"}. No regular classes scheduled."
-                                isSunday -> "Sunday / Weekly Break. No classes scheduled."
-                                isPreSemester -> "Date precedes active semester start ($semesterStartDate)."
-                                isPostSemester -> "Date follows active semester end ($semesterEndDate)."
-                                else -> "No classes scheduled on this upcoming day."
-                            },
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
+                        if (dayExams.isEmpty()) {
+                            Text(
+                                text = when {
+                                    isHoliday -> "Institutional holiday declared: ${holidayObj?.title ?: "Campus Closed"}. No regular classes scheduled."
+                                    isSunday -> "Sunday / Weekly Break. No classes scheduled."
+                                    isPreSemester -> "Date precedes active semester start ($semesterStartDate)."
+                                    isPostSemester -> "Date follows active semester end ($semesterEndDate)."
+                                    else -> "No classes scheduled on this upcoming day."
+                                },
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
                     } else {
                         Text(
                             text = "UPCOMING SCHEDULED CLASSES (${upcomingClasses.size}):",
@@ -780,10 +849,22 @@ fun DaySummaryModal(
                                         )
                                         val timeSpan = if (slot != null) "${slot.startTime} - ${slot.endTime} • " else ""
                                         Text(
-                                            text = "$timeSpan${sub?.code ?: ""} ${if (log.isExtraClass) "• Extra Class" else ""}",
+                                            text = "$timeSpan${sub?.code ?: ""} ${if (log.isExtraClass) "• Extra Class" else ""}".trim(),
                                             color = colors.textSecondary,
                                             fontSize = 10.5.sp
                                         )
+                                        if (!log.notes.isNullOrBlank()) {
+                                            Text(
+                                                text = log.notes,
+                                                color = if (log.notes.startsWith("Replaced by", ignoreCase = true)) {
+                                                    colors.primaryAccent
+                                                } else {
+                                                    colors.textMuted
+                                                },
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
                                     }
 
                                     Box(

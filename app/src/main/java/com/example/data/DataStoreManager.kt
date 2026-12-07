@@ -27,6 +27,7 @@ class DataStoreManager(private val context: Context) {
         val KEY_SEMESTER_START_DATE = stringPreferencesKey("key_semester_start_date")
         val KEY_SEMESTER_END_DATE = stringPreferencesKey("key_semester_end_date")
         val KEY_THEME_PRESET = stringPreferencesKey("key_theme_preset")
+        val KEY_THEME_MODE = stringPreferencesKey("key_theme_mode")
 
         // Supabase Cloud Sync Session Keys
         val KEY_SUPABASE_ACCESS_TOKEN = stringPreferencesKey("key_supabase_access_token")
@@ -41,6 +42,7 @@ class DataStoreManager(private val context: Context) {
         const val DEFAULT_START_DATE = "2026-09-19"
         const val DEFAULT_END_DATE = "2026-12-15"
         const val DEFAULT_THEME_PRESET = "obsidian_ice"
+        const val DEFAULT_THEME_MODE = "dark"
     }
 
     val semesterStartDateFlow: Flow<String> = context.dataStore.data.map { preferences ->
@@ -53,6 +55,10 @@ class DataStoreManager(private val context: Context) {
 
     val themePresetFlow: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[KEY_THEME_PRESET] ?: DEFAULT_THEME_PRESET
+    }
+
+    val themeModeFlow: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[KEY_THEME_MODE] ?: DEFAULT_THEME_MODE
     }
 
     val supabaseSessionFlow: Flow<SupabaseSession?> = context.dataStore.data.map { prefs ->
@@ -106,6 +112,12 @@ class DataStoreManager(private val context: Context) {
     suspend fun setThemePreset(presetKey: String) {
         context.dataStore.edit { preferences ->
             preferences[KEY_THEME_PRESET] = presetKey
+        }
+    }
+
+    suspend fun setThemeMode(modeKey: String) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_THEME_MODE] = modeKey
         }
     }
 

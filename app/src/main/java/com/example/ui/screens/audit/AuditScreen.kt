@@ -1,8 +1,6 @@
 package com.example.ui.screens.audit
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -80,6 +78,7 @@ fun AuditScreen(
     val todoTasks by viewModel.todoTasks.collectAsState()
     val extraSlots by viewModel.extraSlots.collectAsState()
     val rescheduleOverrides by viewModel.rescheduleOverrides.collectAsState()
+    val exams by viewModel.exams.collectAsState()
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
 
@@ -152,59 +151,11 @@ fun AuditScreen(
         if (totalTasksCount > 0) (completedTasksCount.toFloat() / totalTasksCount.toFloat()).coerceIn(0f, 1f) else 0f
     }
 
-    // SAF Launchers for JSON Backup
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            coroutineScope.launch {
-                try {
-                    val json = viewModel.exportBackupJson()
-                    context.contentResolver.openOutputStream(uri)?.use { os ->
-                        os.write(json.toByteArray())
-                    }
-                    CaliperSoundManager.playSuccess()
-                    CaliperHapticManager.successClick(context)
-                    statusMessage = "Backup exported successfully to JSON file!"
-                    Toast.makeText(context, "Export complete", Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    statusMessage = "Export failed: ${e.localizedMessage}"
-                }
-            }
-        }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            coroutineScope.launch {
-                try {
-                    val json = context.contentResolver.openInputStream(uri)?.use { ins ->
-                        ins.bufferedReader().readText()
-                    } ?: ""
-                    val success = viewModel.importBackupJson(json)
-                    if (success) {
-                        CaliperSoundManager.playSuccess()
-                        CaliperHapticManager.successClick(context)
-                        statusMessage = "Backup restored successfully from JSON!"
-                        Toast.makeText(context, "Restore complete", Toast.LENGTH_SHORT).show()
-                    } else {
-                        CaliperSoundManager.playThud()
-                        statusMessage = "Invalid backup format or empty file."
-                    }
-                } catch (e: Exception) {
-                    statusMessage = "Restore failed: ${e.localizedMessage}"
-                }
-            }
-        }
-    }
-
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 92.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (statusMessage != null) {
@@ -635,6 +586,7 @@ fun AuditScreen(
                 val dateStr = inspectDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
                 val isFutureInspect = inspectDate.isAfter(todayDate)
                 val inspectLogs = logs.filter { it.date == dateStr }
+                val inspectExams = exams.filter { it.date == dateStr }.sortedBy { it.startTime }
                 val inspectStatus = dayStatuses.find { it.date == dateStr }
                 val holidayMatch = holidayRanges.find { dateStr >= it.startDate && dateStr <= it.endDate }
                 val isHoliday = holidayMatch != null
@@ -642,7 +594,7 @@ fun AuditScreen(
                 val isOutsideSemester = dateStr < semesterStartDate || dateStr > semesterEndDate
                 val isFutureOff = isFutureInspect && (isHoliday || isSunday || isOutsideSemester || inspectStatus?.leaveCategory in listOf("college_holiday", "strike"))
 
-                val upcomingFutureSlots = remember(inspectDate, slots, extraSlots, rescheduleOverrides, subjects, isFutureOff, isOutsideSemester) {
+                val upcomingFutureSlots = remember(inspectDate, slots, extraSlots, rescheduleOverrides, subjects, exams, isFutureOff, isOutsideSemester) {
                     if (isFutureInspect) {
                         resolveScheduledClassesForDate(
                             date = inspectDate,
@@ -650,7 +602,8 @@ fun AuditScreen(
                             extraSlots = extraSlots,
                             overrides = rescheduleOverrides,
                             subjects = subjects,
-                            includeRegularSlots = !isFutureOff && !isOutsideSemester
+                            includeRegularSlots = !isFutureOff && !isOutsideSemester,
+                            exams = exams
                         )
                     } else {
                         emptyList()
@@ -745,8 +698,52 @@ fun AuditScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                     }
 
+                    if (inspectExams.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            inspectExams.forEach { exam ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.primaryAccent.copy(alpha = 0.12f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = exam.subjectName,
+                                            color = colors.textPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${exam.startTime} - ${exam.endTime} • ${exam.room}",
+                                            color = colors.textSecondary,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(colors.primaryAccent)
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = exam.examType.uppercase(),
+                                            color = colors.onPrimaryAccent,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
                     if (isFutureInspect) {
-                        if (isFutureOff && upcomingFutureSlots.isEmpty()) {
+                        if (isFutureOff && upcomingFutureSlots.isEmpty() && inspectExams.isEmpty()) {
                             Text(
                                 text = when {
                                     isHoliday -> "Declared Holiday / Off (${holidayMatch?.title ?: "Campus Closed"})."
@@ -760,12 +757,21 @@ fun AuditScreen(
                                 modifier = Modifier.padding(vertical = 4.dp)
                             )
                         } else if (upcomingFutureSlots.isEmpty()) {
-                            Text(
-                                text = "No scheduled classes for this upcoming date.",
-                                color = colors.textSecondary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
+                            if (inspectExams.isEmpty()) {
+                                Text(
+                                    text = "No scheduled classes for this upcoming date.",
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "Regular weekly lectures are automatically suspended on Exam Days.",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                            }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 upcomingFutureSlots.forEach { slot ->
@@ -851,10 +857,18 @@ fun AuditScreen(
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
+                                        val isSubstitutionNote = log.notes?.startsWith("Replaced by", ignoreCase = true) == true
                                         Text(
-                                            text = "${sub?.code ?: ""} ${if (log.notes != null) "• ${log.notes}" else ""}",
-                                            color = colors.textSecondary,
-                                            fontSize = 10.sp
+                                            text = buildString {
+                                                append(sub?.code ?: "")
+                                                if (!log.notes.isNullOrBlank()) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append(log.notes)
+                                                }
+                                            },
+                                            color = if (isSubstitutionNote) colors.primaryAccent else colors.textSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isSubstitutionNote) FontWeight.SemiBold else FontWeight.Normal
                                         )
                                     }
 
@@ -1027,58 +1041,6 @@ fun AuditScreen(
 
         items(medicalLeaves, key = { it.id }) { leave ->
             MedicalLeaveCard(leave = leave)
-        }
-
-        // 8. JSON Backup & Restore Card
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "JSON BACKUP & RESTORE HUB",
-                    color = colors.textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            CaliperSoundManager.playSnap(view)
-                            CaliperHapticManager.tick(context)
-                            val filename = "caliper_backup_${LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)}.json"
-                            exportLauncher.launch(filename)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.15f)),
-                        border = BorderStroke(0.5.dp, colors.primaryAccent),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Export JSON", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    Button(
-                        onClick = {
-                            CaliperSoundManager.playSnap(view)
-                            CaliperHapticManager.tick(context)
-                            importLauncher.launch(arrayOf("application/json", "text/*"))
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen.copy(alpha = 0.15f)),
-                        border = BorderStroke(0.5.dp, colors.safeGreen),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.FileDownload, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Restore JSON", color = colors.safeGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
         }
     }
 

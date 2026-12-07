@@ -18,7 +18,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             val themePreset by viewModel.themePreset.collectAsState()
-            MyApplicationTheme(themePresetKey = themePreset) {
+            val themeMode by viewModel.themeMode.collectAsState()
+            MyApplicationTheme(
+                themePresetKey = themePreset,
+                themeModeKey = themeMode
+            ) {
                 CampusTrackRootScreen(viewModel = viewModel)
             }
         }

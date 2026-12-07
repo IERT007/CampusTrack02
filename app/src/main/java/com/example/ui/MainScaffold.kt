@@ -79,15 +79,7 @@ fun MainScaffold(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                colors.background,
-                                colors.surface,
-                                colors.background
-                            )
-                        )
-                    )
+                    .background(colors.background)
             )
 
             val activeSemester by viewModel.activeSemester.collectAsState()
@@ -214,23 +206,22 @@ fun CompactFloatingGlassNavBar(
     Box(
         modifier = modifier
             .width(216.dp)
-            .height(50.dp)
+            .height(52.dp)
             .clip(CircleShape)
-            .background(colors.surfaceVariant.copy(alpha = 0.90f))
+            .background(if (colors.isDark) colors.surfaceVariant.copy(alpha = 0.96f) else colors.surface)
             .border(0.5.dp, colors.border, CircleShape)
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .testTag("floating_glass_nav_bar"),
         contentAlignment = Alignment.CenterStart
     ) {
-        // Fluid Sliding Translucent Indicator Pill
+        // Fluid Sliding Tonal Indicator Pill
         Box(
             modifier = Modifier
                 .offset(x = indicatorOffset)
                 .width(indicatorWidth)
                 .fillMaxHeight()
                 .clip(CircleShape)
-                .background(colors.primaryAccent.copy(alpha = 0.16f))
-                .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.35f), CircleShape)
+                .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
         )
 
         // 3 Equal-Width Navigation Tab Targets

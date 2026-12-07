@@ -108,6 +108,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val themePreset: StateFlow<String> = _themePreset.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(
+        prefs.getString("theme_mode_key", DataStoreManager.DEFAULT_THEME_MODE)
+            ?: DataStoreManager.DEFAULT_THEME_MODE
+    )
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
     // --- Supabase Cloud Sync UI State ---
     val isSupabaseConfigured: Boolean = supabaseSyncManager.isConfigured()
 
@@ -179,6 +185,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch {
+            dataStoreManager.themeModeFlow.collect { modeKey ->
+                if (_themeMode.value != modeKey) {
+                    _themeMode.value = modeKey
+                    prefs.edit().putString("theme_mode_key", modeKey).apply()
+                }
+            }
+        }
         // Throttled 12-hour OTA update check on app launch
         checkForUpdates(force = false)
     }
@@ -246,6 +260,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeSemesterId
     ) { list, semId ->
         list.filter { it.semesterId == semId }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val exams: StateFlow<List<ExamEntity>> = combine(
+        repository.allExams,
+        activeSemesterId
+    ) { list, semId ->
+        list.filter { it.semesterId == semId }.sortedWith(compareBy({ it.date }, { it.startTime }))
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val currentDayExams: StateFlow<List<ExamEntity>> = combine(
+        selectedDate,
+        exams
+    ) { dateStr, examList ->
+        examList.filter { it.date == dateStr }.sortedBy { it.startTime }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val dayStatuses: StateFlow<List<DailyDayStatusEntity>> = repository.allDayStatuses
@@ -374,8 +402,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = supabaseSyncManager.pushBackupToCloud(repository)
             _cloudSyncBusy.value = false
             result.fold(
-                onSuccess = { ts ->
-                    val msg = "Synced to cloud ($ts)"
+                onSuccess = {
+                    val msg = "Synced to cloud"
                     _cloudSyncStatusMessage.value = msg
                     onResult(true, msg)
                 },
@@ -395,8 +423,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = supabaseSyncManager.restoreBackupFromCloud(repository)
             _cloudSyncBusy.value = false
             result.fold(
-                onSuccess = { ts ->
-                    val msg = "Restored cloud backup ($ts)"
+                onSuccess = {
+                    val msg = "Restored from cloud"
                     _cloudSyncStatusMessage.value = msg
                     onResult(true, msg)
                 },
@@ -647,7 +675,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val dayLogs = logList.filter { it.date == dateStr }
-            val daySlots = slotList.filter { it.dayOfWeek == dayOfWeek }
+            val daySlots = slotList.filter { it.dayOfWeek == dayOfWeek && it.isEffectiveOn(dateStr) }
 
             if (daySlots.isEmpty() && dayLogs.isEmpty()) {
                 checkDate = checkDate.minusDays(1)
@@ -683,14 +711,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extraSlots,
         rescheduleOverrides,
         semesterStartDate,
-        semesterEndDate
-    ) { extras, overrides, semStart, semEnd ->
-        Quadruple(extras, overrides, semStart, semEnd)
+        semesterEndDate,
+        exams
+    ) { extras, overrides, semStart, semEnd, examList ->
+        Quintuple(extras, overrides, semStart, semEnd, examList)
     }
 
-    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class Quintuple<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E
+    )
 
-    // Today's display slots with strict semester bounds, live ongoing class indicator, date-specific extra classes, and time shifts
+    // Today's display slots with strict semester bounds, Exam Day suppression, effective-dated filtering, live ongoing indicator, date-specific extra classes, and time shifts
     val currentDaySlots: StateFlow<List<SlotDisplayItem>> = combine(
         selectedDate,
         slots,
@@ -698,7 +733,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         logs,
         extraAndOverrides
     ) { dateStr, slotList, subList, logList, meta ->
-        val (extraList, overrideList, semStart, semEnd) = meta
+        val (extraList, overrideList, semStart, semEnd, examList) = meta
         val localDate = try {
             LocalDate.parse(dateStr, dateFormatter)
         } catch (_: Exception) {
@@ -709,14 +744,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isToday = (dateStr == LocalDate.now().format(dateFormatter))
         val nowTime = LocalTime.now()
         val isOutsideSemester = (dateStr < semStart || dateStr > semEnd)
+        val hasExamOnDate = examList.any { it.date == dateStr }
 
         val dayLogs = logList.filter { it.date == dateStr }
 
-        // 1. Regular weekly slots (strictly suppressed outside semester boundaries)
-        val regularItems = if (isOutsideSemester) {
+        // 1. Regular weekly slots (suppressed outside semester boundaries OR on scheduled Exam Days; filtered by effective date range)
+        val regularItems = if (isOutsideSemester || hasExamOnDate) {
             emptyList()
         } else {
-            slotList.filter { it.dayOfWeek == dayOfWeek }.map { slot ->
+            slotList.filter { it.dayOfWeek == dayOfWeek && it.isEffectiveOn(dateStr) }.map { slot ->
                 val sub = subList.find { it.id == slot.subjectId }
                 val log = dayLogs.find { it.slotId == slot.id }
 
@@ -1051,6 +1087,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .apply()
         viewModelScope.launch {
             dataStoreManager.setThemePreset(presetKey)
+        }
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    fun setThemeMode(modeKey: String) {
+        _themeMode.value = modeKey
+        prefs.edit().putString("theme_mode_key", modeKey).apply()
+        viewModelScope.launch {
+            dataStoreManager.setThemeMode(modeKey)
         }
         com.example.audio.CaliperSoundManager.playSnap()
         com.example.audio.CaliperHapticManager.tick(getApplication())
@@ -1623,6 +1669,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!guardWritable()) return
         viewModelScope.launch {
             repository.deleteSubjectCascade(subject)
+            com.example.audio.CaliperSoundManager.playThud()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    // --- Effective-Dated One-Tap Substitute Actions ---
+    fun substituteSlotOnlyThisDay(
+        originalSlot: TimetableSlotEntity,
+        replacementSubject: SubjectEntity
+    ) {
+        if (!guardWritable()) return
+        val semId = activeSemesterId.value
+        val dateStr = _selectedDate.value
+        viewModelScope.launch {
+            repository.substituteSlotOnlyThisDay(
+                date = dateStr,
+                originalSlot = originalSlot,
+                replacementSubject = replacementSubject,
+                semesterId = semId
+            )
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    fun substituteSlotThisDayOnward(
+        originalSlot: TimetableSlotEntity,
+        replacementSubject: SubjectEntity
+    ) {
+        if (!guardWritable()) return
+        val semId = activeSemesterId.value
+        val dateStr = _selectedDate.value
+        viewModelScope.launch {
+            repository.substituteSlotThisDayOnward(
+                effectiveDate = dateStr,
+                originalSlot = originalSlot,
+                replacementSubject = replacementSubject,
+                semesterId = semId
+            )
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    // --- Semester Exam Mode Actions ---
+    fun saveExam(
+        date: String,
+        subjectName: String,
+        startTime: String,
+        endTime: String,
+        room: String,
+        examType: String,
+        existingId: Long = 0L
+    ) {
+        if (!guardWritable()) return
+        if (subjectName.isBlank()) return
+        val semId = activeSemesterId.value
+        viewModelScope.launch {
+            val entity = ExamEntity(
+                id = existingId,
+                date = date.trim(),
+                subjectName = subjectName.trim(),
+                startTime = startTime.trim().ifBlank { "09:30" },
+                endTime = endTime.trim().ifBlank { "12:30" },
+                room = room.trim().ifBlank { "Exam Hall" },
+                examType = examType.trim().ifBlank { "End-Sem" },
+                semesterId = semId
+            )
+            if (existingId == 0L) {
+                repository.addExam(entity)
+            } else {
+                repository.updateExam(entity)
+            }
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    fun deleteExam(examId: Long) {
+        if (!guardWritable()) return
+        viewModelScope.launch {
+            repository.deleteExam(examId)
             com.example.audio.CaliperSoundManager.playThud()
             com.example.audio.CaliperHapticManager.tick(getApplication())
         }

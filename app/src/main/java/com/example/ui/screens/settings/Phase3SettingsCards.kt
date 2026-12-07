@@ -30,9 +30,211 @@ import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.ui.MainViewModel
 import com.example.ui.components.GlassCard
+import com.example.ui.screens.today.AddEditExamDialog
 import com.example.ui.theme.CaliperTheme
+import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val IST_ZONE: ZoneId = ZoneId.of("Asia/Kolkata")
+private val IST_DISPLAY_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd MMM, hh:mm a", Locale.ENGLISH)
+
+fun formatCloudTimestampIst(rawIso: String): String {
+    val trimmed = rawIso.trim()
+    if (trimmed.isEmpty()) return ""
+    return runCatching {
+        Instant.parse(trimmed).atZone(IST_ZONE).format(IST_DISPLAY_FORMATTER)
+    }.recoverCatching {
+        OffsetDateTime.parse(trimmed).atZoneSameInstant(IST_ZONE).format(IST_DISPLAY_FORMATTER)
+    }.getOrElse { trimmed }
+}
+
+/**
+ * Exam Schedule Management Card (v2.1.0):
+ * View upcoming/recorded semester exams, schedule new exams, or delete entries.
+ */
+@Composable
+fun ExamScheduleCard(
+    viewModel: MainViewModel
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val colors = CaliperTheme.colors
+
+    val exams by viewModel.exams.collectAsState()
+    val subjects by viewModel.subjects.collectAsState()
+    var showAddExamDialog by remember { mutableStateOf(false) }
+
+    val sortedExams = remember(exams) {
+        exams.sortedWith(compareBy({ it.date }, { it.startTime }))
+    }
+
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("exam_schedule_settings_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Exam Timetable",
+                    color = colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Exam days automatically suppress regular lectures",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Button(
+                onClick = {
+                    CaliperSoundManager.playSnap(view)
+                    CaliperHapticManager.tick(context)
+                    showAddExamDialog = true
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                    contentColor = colors.primaryAccent
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("settings_add_exam_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Schedule Exam",
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Add Exam", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (sortedExams.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant)
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = "No exams scheduled yet. Add Mid-Sem, End-Sem, Practical, or Viva dates here.",
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                sortedExams.forEach { exam ->
+                    val prettyDate = remember(exam.date) {
+                        runCatching {
+                            LocalDate.parse(exam.date, DateTimeFormatter.ISO_LOCAL_DATE)
+                                .format(DateTimeFormatter.ofPattern("EEE, dd MMM"))
+                        }.getOrElse { exam.date }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceVariant)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("settings_exam_row_${exam.id}"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = exam.subjectName,
+                                    color = colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(colors.primaryAccent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = exam.examType,
+                                        color = colors.primaryAccent,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "$prettyDate • ${exam.startTime} - ${exam.endTime} • ${exam.room}",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                CaliperSoundManager.playThud()
+                                CaliperHapticManager.tick(context)
+                                viewModel.deleteExam(exam.id)
+                                Toast.makeText(context, "Removed ${exam.subjectName} exam", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("delete_exam_${exam.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete Exam",
+                                tint = colors.dangerRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddExamDialog) {
+        AddEditExamDialog(
+            initialDate = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE),
+            subjects = subjects,
+            onDismiss = { showAddExamDialog = false },
+            onSaveExam = { date, subjectName, startTime, endTime, room, examType ->
+                viewModel.saveExam(date, subjectName, startTime, endTime, room, examType)
+                CaliperSoundManager.playSuccess()
+                CaliperHapticManager.successClick(context)
+                Toast.makeText(context, "Exam scheduled for $date", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
 
 /**
  * Multi-Semester Profiles Card:
@@ -81,10 +283,13 @@ fun SemesterProfilesCard(
                     CaliperHapticManager.tick(context)
                     showNewSemesterDialog = true
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.16f)),
-                border = BorderStroke(0.5.dp, colors.primaryAccent),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                    contentColor = colors.primaryAccent
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("new_semester_btn")
             ) {
                 Icon(
@@ -382,11 +587,19 @@ fun CloudBackupSyncCard(
 
     var showAuthDialog by remember { mutableStateOf(false) }
 
+    val formattedLastSync = remember(lastSyncedAt) { formatCloudTimestampIst(lastSyncedAt) }
+    val showStatusBanner = remember(statusMsg, lastSyncedAt) {
+        val msg = statusMsg?.trim().orEmpty()
+        msg.isNotEmpty() && !(lastSyncedAt.isNotBlank() && (
+            msg.startsWith("Synced to cloud", ignoreCase = true) ||
+                msg.startsWith("Restored", ignoreCase = true)
+            ))
+    }
+
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("supabase_cloud_sync_card"),
-        borderColors = listOf(colors.safeGreen.copy(alpha = 0.4f), Color.Transparent)
+            .testTag("supabase_cloud_sync_card")
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -406,7 +619,7 @@ fun CloudBackupSyncCard(
                             }
                         )
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
                         text = when {
@@ -415,20 +628,20 @@ fun CloudBackupSyncCard(
                             else -> "Not Signed In (Offline-Only Mode)"
                         },
                         color = colors.textPrimary,
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = when {
-                            !isConfigured -> "Set SUPABASE_URL & SUPABASE_ANON_KEY in AI Studio Secrets"
-                            lastSyncedAt.isNotBlank() -> "Last synced: $lastSyncedAt"
-                            session != null -> "Auto-sync queued on every change (WorkManager)"
-                            else -> "Sign in for automatic offline-first cloud vault sync"
+                            !isConfigured -> "Configure Supabase credentials in Settings"
+                            formattedLastSync.isNotBlank() -> "Last synced: $formattedLastSync"
+                            session != null -> "Auto-sync active on changes"
+                            else -> "Sign in for automatic offline-first cloud sync"
                         },
                         color = colors.textSecondary,
-                        fontSize = 10.5.sp
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -442,7 +655,7 @@ fun CloudBackupSyncCard(
             }
         }
 
-        if (!statusMsg.isNullOrBlank()) {
+        if (showStatusBanner) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = statusMsg ?: "",
@@ -462,16 +675,19 @@ fun CloudBackupSyncCard(
                     showAuthDialog = true
                 },
                 enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.16f)),
-                border = BorderStroke(0.5.dp, colors.primaryAccent),
-                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                    contentColor = colors.primaryAccent
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("supabase_sign_in_open_btn")
             ) {
-                Icon(Icons.Default.CloudQueue, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.CloudQueue, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Sign In / Create Supabase Account", color = colors.primaryAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Sign In / Create Account", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         } else {
             Row(
@@ -487,16 +703,19 @@ fun CloudBackupSyncCard(
                         }
                     },
                     enabled = !isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.16f)),
-                    border = BorderStroke(0.5.dp, colors.primaryAccent),
-                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                        contentColor = colors.primaryAccent
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("supabase_sync_now_btn")
                 ) {
-                    Icon(Icons.Default.CloudUpload, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Sync Now", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Sync Now", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
 
                 Button(
@@ -508,37 +727,44 @@ fun CloudBackupSyncCard(
                         }
                     },
                     enabled = !isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen.copy(alpha = 0.16f)),
-                    border = BorderStroke(0.5.dp, colors.safeGreen),
-                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.safeGreen.copy(alpha = 0.14f),
+                        contentColor = colors.safeGreen
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("supabase_restore_cloud_btn")
                 ) {
-                    Icon(Icons.Default.CloudDownload, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Restore", color = colors.safeGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Restore", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedButton(
+            Button(
                 onClick = {
                     viewModel.signOutCloud {
                         Toast.makeText(context, "Signed out from Supabase Cloud", Toast.LENGTH_SHORT).show()
                     }
                 },
                 enabled = !isBusy,
-                border = BorderStroke(0.5.dp, colors.dangerRed.copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.dangerRed.copy(alpha = 0.10f),
+                    contentColor = colors.dangerRed
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("supabase_sign_out_btn")
             ) {
-                Icon(Icons.Default.Logout, contentDescription = null, tint = colors.dangerRed, modifier = Modifier.size(15.dp))
+                Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Sign Out", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("Sign Out", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -690,8 +916,7 @@ fun AppUpdatesOtaCard(
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("ota_updates_card"),
-        borderColors = listOf(colors.primaryAccent.copy(alpha = 0.4f), Color.Transparent)
+            .testTag("ota_updates_card")
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -716,7 +941,6 @@ fun AppUpdatesOtaCard(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(colors.primaryAccent.copy(alpha = 0.14f))
-                    .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text("OTA READY", color = colors.primaryAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
@@ -743,9 +967,12 @@ fun AppUpdatesOtaCard(
                 }
             },
             enabled = !isChecking,
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.16f)),
-            border = BorderStroke(0.5.dp, colors.primaryAccent),
-            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                contentColor = colors.primaryAccent
+            ),
+            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("check_for_updates_btn")
@@ -757,11 +984,11 @@ fun AppUpdatesOtaCard(
                     color = colors.primaryAccent
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Checking GitHub Releases...", color = colors.primaryAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Checking GitHub Releases...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             } else {
-                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Check for Updates", color = colors.primaryAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Check for Updates", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

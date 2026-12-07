@@ -1,6 +1,5 @@
 package com.example.ui.screens.subjects
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,7 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.CaliperHardwareEngine
@@ -39,11 +39,11 @@ import com.example.ui.dialogs.EditSlotDialog
 import com.example.ui.theme.CaliperTheme
 
 /**
- * SafeZoneScreen — CALIPER v2.0 Refined Telemetry & On-Demand Bunk Simulator
- * 1. Refined Overall Telemetry Card: Large % + SAFE ZONE/AT RISK pill, compact [Slots] & [Simulator] actions,
- *    Slim Vernier 75% cutoff bar, and 3-column metrics (Attended | Safe Margin | Saved).
- * 2. On-Demand Bunk Simulator ModalBottomSheet with Overall & Subject-Wise projection modes.
- * 3. Curriculum Subject List with filtering, Edit, and Cascading Deletion.
+ * SafeZoneScreen — CALIPER v2.1 ColorOS Minimal 2-Column Bento Grid
+ * 1. Clean Overall Telemetry Card with Slots & Simulator actions, Vernier 75% bar, and 3-column metrics.
+ * 2. Filter chips & + Subject button.
+ * 3. 2-Column Bento Grid of borderless tonal tiles (Code+Name, %, Ratio, +N Safe / -N Risk pill).
+ * 4. Tapping any tile opens SubjectDetailBottomSheet with Faculty, strictness, breakdown, Edit & Delete.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +61,7 @@ fun SafeZoneScreen(
     val subjects by viewModel.subjects.collectAsState()
 
     var filterMode by remember { mutableStateOf("all") }
+    var selectedDetailStat by remember { mutableStateOf<SubjectAttendanceStats?>(null) }
     var editingSubject by remember { mutableStateOf<SubjectEntity?>(null) }
     var subjectToDelete by remember { mutableStateOf<SubjectEntity?>(null) }
     var showAddSubjectDialog by remember { mutableStateOf(false) }
@@ -86,25 +87,25 @@ fun SafeZoneScreen(
         }
     }
 
+    val bentoRows = remember(filteredStats) { filteredStats.chunked(2) }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp),
-        contentPadding = PaddingValues(top = 10.dp, bottom = 92.dp),
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // ==========================================
-        // SECTION 1: REFINED OVERALL TELEMETRY CARD
+        // SECTION 1: OVERALL TELEMETRY HERO CARD
         // ==========================================
         item {
             GlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("overall_telemetry_header_card"),
-                innerPadding = 14.dp,
-                borderColors = listOf(colors.primaryAccent.copy(alpha = 0.45f), Color.Transparent)
+                innerPadding = 16.dp
             ) {
-                // Top Row: Large % + Status Pill on Left | [Slots] & [Simulator] Action Chips on Right
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -123,16 +124,14 @@ fun SafeZoneScreen(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(statusColor.copy(alpha = 0.16f))
-                                .border(0.5.dp, statusColor.copy(alpha = 0.55f), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .background(statusColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = if (isOverallSafe) "SAFE ZONE" else "AT RISK",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = statusColor,
-                                letterSpacing = 0.5.sp
+                                text = if (isOverallSafe) "Safe" else "At Risk",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor
                             )
                         }
                     }
@@ -141,71 +140,68 @@ fun SafeZoneScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Compact [Slots] Button
+                        // Clean Tonal [Slots] Pill
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(colors.primaryAccent.copy(alpha = 0.14f))
-                                .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surfaceVariant)
                                 .clickable {
                                     CaliperSoundManager.playSnap(view)
                                     CaliperHapticManager.tick(context)
                                     showSlotEditorBottomSheet = true
                                 }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("open_slots_sheet_btn"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.CalendarMonth,
+                                imageVector = Icons.Rounded.CalendarMonth,
                                 contentDescription = "Slots",
                                 tint = colors.primaryAccent,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Slots",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.primaryAccent
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
                             )
                         }
 
-                        // Compact [Simulator] Button
+                        // Clean Tonal [Simulator] Pill
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(colors.warnAmber.copy(alpha = 0.14f))
-                                .border(0.5.dp, colors.warnAmber.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
                                 .clickable {
                                     CaliperSoundManager.playSnap(view)
                                     CaliperHapticManager.tick(context)
                                     showBunkSimulatorSheet = true
                                 }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("open_bunk_simulator_btn"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Tune,
+                                imageVector = Icons.Rounded.Tune,
                                 contentDescription = "Simulator",
-                                tint = colors.warnAmber,
-                                modifier = Modifier.size(13.dp)
+                                tint = colors.primaryAccent,
+                                modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Simulator",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.warnAmber
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primaryAccent
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Middle: Slim Vernier Precision Bar with 75% Statutory Cutoff Tick Mark
                 SlimVernierPrecisionBar(
                     percentage = summary.overallPercentage.toFloat(),
                     showHeader = false,
@@ -213,29 +209,30 @@ fun SafeZoneScreen(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 3.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("0%", fontSize = 9.sp, color = colors.textMuted)
-                    Text("75% Statutory Cutoff", fontSize = 9.sp, color = colors.textSecondary, fontWeight = FontWeight.SemiBold)
-                    Text("100%", fontSize = 9.sp, color = colors.textMuted)
+                    Text("0%", fontSize = 9.5.sp, color = colors.textMuted)
+                    Text("75% Cutoff", fontSize = 9.5.sp, color = colors.textSecondary, fontWeight = FontWeight.Medium)
+                    Text("100%", fontSize = 9.5.sp, color = colors.textMuted)
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Bottom 3-Column Metrics: Attended (X/Y) | Safe Margin (+N) | Saved (Cancelled + Off)
+                // Bottom 3-Column Metrics inside subtle tonal tray
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surface)
-                        .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surfaceVariant)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Attended", fontSize = 9.5.sp, color = colors.textSecondary)
+                        Text("Attended", fontSize = 10.sp, color = colors.textSecondary)
                         Text(
                             text = "${summary.totalAttended} / ${summary.totalConducted}",
                             fontSize = 13.5.sp,
@@ -245,7 +242,7 @@ fun SafeZoneScreen(
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Safe Margin", fontSize = 9.5.sp, color = colors.textSecondary)
+                        Text("Safe Margin", fontSize = 10.sp, color = colors.textSecondary)
                         Text(
                             text = if (totalSafeBunks > 0) "+$totalSafeBunks Bunks" else "0 Margin",
                             fontSize = 13.5.sp,
@@ -255,12 +252,12 @@ fun SafeZoneScreen(
                     }
 
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("Saved (C+Off)", fontSize = 9.5.sp, color = colors.textSecondary)
+                        Text("Saved", fontSize = 10.sp, color = colors.textSecondary)
                         Text(
                             text = "$totalSavedClasses Classes",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = colors.warnAmber
+                            color = colors.textPrimary
                         )
                     }
                 }
@@ -268,15 +265,22 @@ fun SafeZoneScreen(
         }
 
         // ==========================================
-        // SECTION 2: CURRICULUM SUBJECT LIST
+        // SECTION 2: FILTER CHIPS & + ADD SUBJECT
         // ==========================================
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                ) {
                     val filters = listOf(
                         "all" to "All (${statsList.size})",
                         "risk" to "Risk (${summary.atRiskSubjectCount + summary.criticalSubjectCount})",
@@ -288,29 +292,33 @@ fun SafeZoneScreen(
                         val isSelected = (filterMode == key)
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) colors.primaryAccent.copy(alpha = 0.2f) else colors.surfaceVariant)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isSelected) colors.primaryAccent else colors.surface
+                                )
                                 .border(
                                     0.5.dp,
-                                    if (isSelected) colors.primaryAccent else colors.border,
-                                    RoundedCornerShape(8.dp)
+                                    if (isSelected) Color.Transparent else colors.border,
+                                    RoundedCornerShape(14.dp)
                                 )
                                 .clickable {
                                     CaliperSoundManager.playSnap(view)
                                     CaliperHapticManager.tick(context)
                                     filterMode = key
                                 }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = label,
-                                fontSize = 10.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) colors.primaryAccent else colors.textSecondary
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) colors.onPrimaryAccent else colors.textSecondary
                             )
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 IconButton(
                     onClick = {
@@ -318,36 +326,109 @@ fun SafeZoneScreen(
                         showAddSubjectDialog = true
                     },
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(colors.primaryAccent.copy(alpha = 0.18f))
-                        .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.45f), CircleShape)
+                        .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
                         .testTag("add_subject_btn")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Add,
+                        imageVector = Icons.Rounded.Add,
                         contentDescription = "Add Subject",
                         tint = colors.primaryAccent,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        items(filteredStats, key = { it.subject.id }) { stat ->
-            SubjectCardWithMenu(
-                stat = stat,
-                onEdit = { editingSubject = stat.subject },
-                onDelete = { subjectToDelete = stat.subject }
-            )
+        // ==========================================
+        // SECTION 3: 2-COLUMN BENTO SUBJECT GRID
+        // ==========================================
+        if (bentoRows.isEmpty()) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), innerPadding = 24.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MenuBook,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = if (statsList.isEmpty()) "No Subjects Added" else "No Matching Subjects",
+                            color = colors.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (statsList.isEmpty()) "Tap + to register your semester courses." else "Try another filter above.",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        } else {
+            items(bentoRows, key = { row -> row.joinToString("_") { it.subject.id.toString() } }) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SubjectBentoTile(
+                        stat = pair[0],
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            selectedDetailStat = pair[0]
+                        }
+                    )
+                    if (pair.size > 1) {
+                        SubjectBentoTile(
+                            stat = pair[1],
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                selectedDetailStat = pair[1]
+                            }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
         }
     }
 
     // =========================================================================
-    // ON-DEMAND BUNK SIMULATOR MODAL BOTTOM SHEET (Overall + Subject-Wise Modes)
+    // SUBJECT DETAIL MODAL BOTTOM SHEET (Opens on tapping any Bento tile)
+    // =========================================================================
+    selectedDetailStat?.let { detailStat ->
+        val liveStat = statsList.find { it.subject.id == detailStat.subject.id } ?: detailStat
+        SubjectDetailBottomSheet(
+            stat = liveStat,
+            onDismiss = { selectedDetailStat = null },
+            onEdit = {
+                selectedDetailStat = null
+                editingSubject = liveStat.subject
+            },
+            onDelete = {
+                selectedDetailStat = null
+                subjectToDelete = liveStat.subject
+            }
+        )
+    }
+
+    // =========================================================================
+    // ON-DEMAND BUNK SIMULATOR MODAL BOTTOM SHEET
     // =========================================================================
     if (showBunkSimulatorSheet) {
-        var simulatorMode by remember { mutableStateOf("overall") } // "overall" or "subject"
+        var simulatorMode by remember { mutableStateOf("overall") }
         var selectedSubjectId by remember(statsList) {
             mutableLongStateOf(statsList.firstOrNull()?.subject?.id ?: -1L)
         }
@@ -368,15 +449,15 @@ fun SafeZoneScreen(
 
         ModalBottomSheet(
             onDismissRequest = { showBunkSimulatorSheet = false },
-            containerColor = colors.surfaceVariant,
-            scrimColor = Color.Black.copy(alpha = 0.72f),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = colors.offSlate) }
+            containerColor = colors.surface,
+            scrimColor = Color.Black.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
                     .testTag("bunk_simulator_sheet")
             ) {
@@ -385,49 +466,34 @@ fun SafeZoneScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(colors.warnAmber.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Tune, contentDescription = null, tint = colors.warnAmber, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Bunk Simulator",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "Project exact post-bunk attendance impact",
-                                fontSize = 11.sp,
-                                color = colors.textSecondary
-                            )
-                        }
+                    Column {
+                        Text(
+                            text = "Bunk Simulator",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Project post-bunk attendance impact",
+                            fontSize = 12.sp,
+                            color = colors.textSecondary
+                        )
                     }
-
                     IconButton(onClick = { showBunkSimulatorSheet = false }) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = colors.textSecondary)
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = colors.textSecondary)
                     }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 2-Mode Segmented Switch: [Overall | Subject-Wise]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surface)
-                        .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                        .background(colors.surfaceVariant)
                         .padding(3.dp)
                 ) {
-                    listOf("overall" to "Overall Aggregate", "subject" to "Subject-Wise").forEach { (modeKey, modeLabel) ->
+                    listOf("overall" to "Overall", "subject" to "Subject-Wise").forEach { (modeKey, modeLabel) ->
                         val isActive = (simulatorMode == modeKey)
                         Box(
                             modifier = Modifier
@@ -454,7 +520,6 @@ fun SafeZoneScreen(
                     }
                 }
 
-                // Subject Selector Chips when in Subject-Wise mode
                 if (simulatorMode == "subject" && statsList.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
@@ -467,32 +532,27 @@ fun SafeZoneScreen(
                             val isChosen = (stat.subject.id == activeStat?.subject?.id)
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isChosen) colors.primaryAccent.copy(alpha = 0.2f) else colors.surface)
-                                    .border(
-                                        0.75.dp,
-                                        if (isChosen) colors.primaryAccent else colors.border,
-                                        RoundedCornerShape(10.dp)
-                                    )
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isChosen) colors.primaryAccent.copy(alpha = 0.16f) else colors.surfaceVariant)
                                     .clickable {
                                         CaliperSoundManager.playSnap(view)
                                         CaliperHapticManager.tick(context)
                                         selectedSubjectId = stat.subject.id
                                         simulatedBunkCount = 0f
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
                             ) {
                                 Column {
                                     Text(
                                         text = stat.subject.code,
                                         color = if (isChosen) colors.primaryAccent else colors.textPrimary,
-                                        fontSize = 11.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
                                         text = "${String.format("%.1f", stat.percentage)}%",
                                         color = if (stat.percentage >= 75.0) colors.safeGreen else colors.dangerRed,
-                                        fontSize = 9.5.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -503,14 +563,12 @@ fun SafeZoneScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Projection Readout Card
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.surface)
-                        .border(0.75.dp, simAccent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                        .padding(14.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.surfaceVariant)
+                        .padding(16.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -521,14 +579,18 @@ fun SafeZoneScreen(
                             Text(
                                 text = if (simulatorMode == "overall") "Projected Aggregate" else (activeStat?.subject?.name ?: "Subject"),
                                 color = colors.textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(colors.primaryAccent.copy(alpha = 0.16f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
                                 Text(
                                     text = "+$bunksInt Bunk${if (bunksInt == 1) "" else "s"}",
@@ -555,9 +617,8 @@ fun SafeZoneScreen(
                                 )
                                 if (bunksInt > 0) {
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    val delta = projectedPct - basePct
                                     Text(
-                                        text = String.format("(%.1f%%)", delta),
+                                        text = String.format("(%.1f%%)", projectedPct - basePct),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = colors.dangerRed,
@@ -568,14 +629,14 @@ fun SafeZoneScreen(
 
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = if (projectedSafe) "ELIGIBLE (≥ 75%)" else "DEBARRED (< 75%)",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
+                                    text = if (projectedSafe) "Eligible (≥75%)" else "At Risk (<75%)",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
                                     color = simAccent
                                 )
                                 Text(
                                     text = "$baseAttended / $projectedConducted conducted",
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
                                     color = colors.textSecondary
                                 )
                             }
@@ -593,7 +654,6 @@ fun SafeZoneScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Interactive Bunk Slider
                 Slider(
                     value = simulatedBunkCount,
                     onValueChange = { newVal ->
@@ -616,27 +676,29 @@ fun SafeZoneScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("0 Bunks", fontSize = 10.sp, color = colors.textSecondary)
-                    Text("+7 Lectures", fontSize = 10.sp, color = colors.textSecondary)
-                    Text("+15 Max", fontSize = 10.sp, color = colors.textSecondary)
+                    Text("0 Bunks", fontSize = 10.5.sp, color = colors.textSecondary)
+                    Text("+7 Lectures", fontSize = 10.5.sp, color = colors.textSecondary)
+                    Text("+15 Max", fontSize = 10.5.sp, color = colors.textSecondary)
                 }
             }
         }
     }
 
-    // Weekday Slot Editor Bottom Sheet
+    // =========================================================================
+    // WEEKDAY SLOT EDITOR BOTTOM SHEET
+    // =========================================================================
     if (showSlotEditorBottomSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSlotEditorBottomSheet = false },
-            containerColor = colors.surfaceVariant,
-            scrimColor = Color.Black.copy(alpha = 0.72f),
-            dragHandle = { BottomSheetDefaults.DragHandle(color = colors.offSlate) }
+            containerColor = colors.surface,
+            scrimColor = Color.Black.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
                     .heightIn(min = 360.dp, max = 560.dp)
             ) {
@@ -647,14 +709,14 @@ fun SafeZoneScreen(
                 ) {
                     Column {
                         Text(
-                            text = "Timetable Slot Editor",
+                            text = "Weekly Timetable",
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Manage weekly slots and room mappings",
-                            fontSize = 11.sp,
+                            text = "Manage recurring weekday slots",
+                            fontSize = 12.sp,
                             color = colors.textSecondary
                         )
                     }
@@ -665,12 +727,12 @@ fun SafeZoneScreen(
                             containerColor = colors.primaryAccent,
                             contentColor = colors.onPrimaryAccent
                         ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Slot", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Add Slot", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -687,28 +749,27 @@ fun SafeZoneScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isChosen) colors.primaryAccent.copy(alpha = 0.2f) else colors.surface)
-                                .border(0.5.dp, if (isChosen) colors.primaryAccent else colors.border, RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isChosen) colors.primaryAccent else colors.surfaceVariant)
                                 .clickable {
                                     CaliperSoundManager.playSnap(view)
                                     CaliperHapticManager.tick(context)
                                     selectedWeekDay = dayNum
                                 }
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = dayLabel,
-                                    fontSize = 11.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isChosen) colors.primaryAccent else colors.textSecondary
+                                    color = if (isChosen) colors.onPrimaryAccent else colors.textPrimary
                                 )
                                 Text(
                                     text = "$slotCount",
-                                    fontSize = 9.sp,
-                                    color = if (isChosen) colors.primaryAccent else colors.textMuted
+                                    fontSize = 9.5.sp,
+                                    color = if (isChosen) colors.onPrimaryAccent.copy(alpha = 0.8f) else colors.textSecondary
                                 )
                             }
                         }
@@ -721,19 +782,22 @@ fun SafeZoneScreen(
 
                 if (daySlots.isEmpty()) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = colors.offSlate, modifier = Modifier.size(36.dp))
+                            Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = colors.offSlate, modifier = Modifier.size(34.dp))
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("No slots scheduled for this day.", color = colors.textSecondary, fontSize = 13.sp)
-                            Text("Tap 'Add Slot' to configure a lecture or lab.", color = colors.textMuted, fontSize = 11.sp)
+                            Text("No slots scheduled", color = colors.textSecondary, fontSize = 13.sp)
                         }
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(daySlots, key = { it.id }) { slot ->
@@ -741,51 +805,47 @@ fun SafeZoneScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.surface)
-                                    .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceVariant)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "${slot.startTime} – ${slot.endTime}",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = colors.primaryAccent
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(colors.surfaceVariant)
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                                        ) {
-                                            Text(slot.roomNo, fontSize = 10.sp, color = colors.textSecondary)
-                                        }
-                                    }
+                                    Text(
+                                        text = "${slot.startTime} – ${slot.endTime} • ${slot.roomNo}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primaryAccent
+                                    )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = sub?.name ?: "Unknown Subject",
-                                        fontSize = 13.sp,
+                                        fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = colors.textPrimary
                                     )
-                                    Text(
-                                        text = "${sub?.code ?: ""} • ${sub?.facultyName ?: ""}",
-                                        fontSize = 10.sp,
-                                        color = colors.textSecondary
-                                    )
+                                    if (!slot.effectiveFromDate.isNullOrBlank() || !slot.effectiveUntilDate.isNullOrBlank()) {
+                                        Text(
+                                            text = buildString {
+                                                if (!slot.effectiveFromDate.isNullOrBlank()) append("From ${slot.effectiveFromDate}")
+                                                if (!slot.effectiveUntilDate.isNullOrBlank()) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append("Until ${slot.effectiveUntilDate}")
+                                                }
+                                            },
+                                            fontSize = 10.sp,
+                                            color = colors.textSecondary
+                                        )
+                                    }
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
                                         onClick = { editingSlotItem = slot },
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(32.dp)
                                     ) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Edit Slot", tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit Slot", tint = colors.textPrimary, modifier = Modifier.size(16.dp))
                                     }
                                     IconButton(
                                         onClick = {
@@ -793,9 +853,9 @@ fun SafeZoneScreen(
                                             CaliperHardwareEngine.pulseHaptic(context, true)
                                             viewModel.deleteSlot(slot.id)
                                         },
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(32.dp)
                                     ) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Slot", tint = colors.dangerRed, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Slot", tint = colors.dangerRed, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -832,7 +892,8 @@ fun SafeZoneScreen(
         val sub = subjectToDelete!!
         AlertDialog(
             onDismissRequest = { subjectToDelete = null },
-            containerColor = colors.surfaceVariant,
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(22.dp),
             title = {
                 Text(
                     text = "Delete ${sub.code}?",
@@ -842,9 +903,9 @@ fun SafeZoneScreen(
             },
             text = {
                 Text(
-                    text = "Are you sure you want to delete ${sub.name}?\n\nWarning: This will permanently remove all associated timetable slots, attendance records, and test marks for this subject. This action cannot be undone.",
+                    text = "Delete ${sub.name} and all associated timetable slots, attendance logs, and test marks? This cannot be undone.",
                     fontSize = 13.sp,
-                    color = colors.textPrimary
+                    color = colors.textSecondary
                 )
             },
             confirmButton = {
@@ -853,9 +914,10 @@ fun SafeZoneScreen(
                         viewModel.deleteSubjectCascade(sub)
                         subjectToDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed)
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Delete Subject", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Delete", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -902,157 +964,254 @@ fun SafeZoneScreen(
                 viewModel.saveSlot(newSlot)
                 showCreateSlotDialog = false
             },
-            onDeleteSlot = {
-                showCreateSlotDialog = false
-            }
+            onDeleteSlot = { showCreateSlotDialog = false }
         )
     }
 }
 
+/**
+ * Clean 2-Column Bento Subject Tile (4 crisp elements only):
+ * 1. Subject Code + Short Name
+ * 2. Percentage (highlighted)
+ * 3. Ratio (e.g. 27/27)
+ * 4. Soft-tinted status pill (+9 Safe or -2 Risk)
+ */
 @Composable
-fun SubjectCardWithMenu(
+private fun SubjectBentoTile(
     stat: SubjectAttendanceStats,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = CaliperTheme.colors
+    val isSafe = stat.percentage >= 75.0
+    val statusColor = if (isSafe) colors.safeGreen else colors.dangerRed
+    val pillText = if (isSafe) "+${stat.bunksAvailable} Safe" else "-${stat.classesNeeded} Risk"
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.border, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(14.dp)
+            .testTag("subject_bento_tile_${stat.subject.id}")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 1. Code + Short Name
+            Column {
+                Text(
+                    text = stat.subject.code.ifBlank { "SUB" },
+                    color = colors.primaryAccent,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stat.subject.name,
+                    color = colors.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    minLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 17.sp
+                )
+            }
+
+            // 2. Highlighted Percentage + 3. Ratio
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = "${String.format("%.1f", stat.percentage)}%",
+                    color = statusColor,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    text = "${stat.attended}/${stat.totalConducted}",
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
+            }
+
+            // 4. Soft-Tinted Status Pill
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(statusColor.copy(alpha = if (colors.isDark) 0.14f else 0.11f))
+                    .padding(horizontal = 9.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = pillText,
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Clean Subject Detail Bottom Sheet (opened by tapping any 2-column Bento tile).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SubjectDetailBottomSheet(
+    stat: SubjectAttendanceStats,
+    onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = CaliperTheme.colors
     val isSafe = stat.percentage >= 75.0
     val statusColor = if (isSafe) colors.safeGreen else colors.dangerRed
-    var menuExpanded by remember { mutableStateOf(false) }
 
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        innerPadding = 11.dp,
-        borderColors = listOf(statusColor.copy(alpha = 0.45f), Color.Transparent)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        scrimColor = Color.Black.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stat.subject.code,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.primaryAccent
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.surface)
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = stat.subject.type.uppercase(),
-                            fontSize = 8.5.sp,
-                            color = colors.textSecondary
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = stat.subject.name,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = stat.subject.facultyName,
-                    fontSize = 11.sp,
-                    color = colors.textSecondary
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = String.format("%.1f%%", stat.percentage),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Black,
-                    color = statusColor
-                )
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Subject Options",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = colors.surfaceVariant
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Edit Details", color = colors.textPrimary, fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp)) },
-                            onClick = {
-                                menuExpanded = false
-                                onEdit()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete Subject", color = colors.dangerRed, fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = colors.dangerRed, modifier = Modifier.size(16.dp)) },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(colors.surface)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .testTag("subject_detail_sheet_${stat.subject.id}"),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column {
-                Text("Attended", fontSize = 9.sp, color = colors.textSecondary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${stat.subject.code} • ${stat.subject.type.uppercase()}",
+                        color = colors.primaryAccent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stat.subject.name,
+                        color = colors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${stat.subject.facultyName} • Strictness: ${stat.subject.strictness.replaceFirstChar { it.uppercase() }}",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+
                 Text(
-                    text = "${stat.attended} Classes",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.safeGreen
+                    text = "${String.format("%.1f", stat.percentage)}%",
+                    color = statusColor,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Black
                 )
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Total Conducted", fontSize = 9.sp, color = colors.textSecondary)
+            SlimVernierPrecisionBar(
+                percentage = stat.percentage.toFloat(),
+                showHeader = false,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // 4-Metric Clean Breakdown
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.surfaceVariant)
+                    .padding(vertical = 12.dp, horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                DetailStatCol("Attended", "${stat.attended}", colors.safeGreen)
+                DetailStatCol("Bunked", "${stat.bunked}", colors.dangerRed)
+                DetailStatCol("Cancelled", "${stat.facultyCancelled}", colors.warnAmber)
+                DetailStatCol("Conducted", "${stat.totalConducted}", colors.textPrimary)
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(statusColor.copy(alpha = 0.11f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
                 Text(
-                    text = "${stat.totalConducted} Classes",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
+                    text = if (isSafe) {
+                        "Safe Zone maintained — you can skip up to ${stat.bunksAvailable} more class${if (stat.bunksAvailable == 1) "" else "es"} and stay ≥75%."
+                    } else {
+                        "Below 75% cutoff — attend the next ${stat.classesNeeded} consecutive class${if (stat.classesNeeded == 1) "" else "es"} to recover."
+                    },
+                    color = statusColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
 
-            Column(horizontalAlignment = Alignment.End) {
-                Text("Safe Buffer", fontSize = 9.sp, color = colors.textSecondary)
-                Text(
-                    text = if (stat.bunksAvailable > 0) "+${stat.bunksAvailable} Bunks Safe" else "Need ${stat.classesNeeded} Classes",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (stat.bunksAvailable > 0) colors.safeGreen else colors.dangerRed
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onEdit,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_edit_subject_btn"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.surfaceVariant,
+                        contentColor = colors.textPrimary
+                    ),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Edit", fontWeight = FontWeight.SemiBold)
+                }
+
+                Button(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_delete_subject_btn"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.dangerRed.copy(alpha = 0.14f),
+                        contentColor = colors.dangerRed
+                    ),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Delete", fontWeight = FontWeight.Bold)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun DetailStatCol(label: String, value: String, valueColor: Color) {
+    val colors = CaliperTheme.colors
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text = value, color = valueColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(text = label, color = colors.textSecondary, fontSize = 10.5.sp)
     }
 }

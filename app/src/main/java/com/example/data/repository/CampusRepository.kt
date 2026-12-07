@@ -36,6 +36,7 @@ class CampusRepository(
     val allExtraSlots: Flow<List<ExtraSlotEntity>> = db.extraSlotDao().getAllExtraSlots()
     val allOverrides: Flow<List<RescheduleOverrideEntity>> = db.rescheduleOverrideDao().getAllOverrides()
     val allTodoTasks: Flow<List<TodoTaskEntity>> = db.todoDao().getAllTodoTasks()
+    val allExams: Flow<List<ExamEntity>> = db.examDao().getAllExams()
 
     // --- Multi-Semester Profile Operations ---
     suspend fun ensureDefaultSemesterExists() = withContext(Dispatchers.IO) {
@@ -493,6 +494,110 @@ class CampusRepository(
         triggerSilentAutoBackup()
     }
 
+    // --- Semester Exam Mode CRUD ---
+    suspend fun addExam(exam: ExamEntity): Long = withContext(Dispatchers.IO) {
+        val id = db.examDao().insertExam(exam)
+        triggerSilentAutoBackup()
+        id
+    }
+
+    suspend fun updateExam(exam: ExamEntity) = withContext(Dispatchers.IO) {
+        db.examDao().updateExam(exam)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun deleteExam(id: Long) = withContext(Dispatchers.IO) {
+        db.examDao().deleteExamById(id)
+        triggerSilentAutoBackup()
+    }
+
+    // --- Effective-Dated Timetable & One-Tap Substitute ---
+    /**
+     * Scope 1 ("Only This Day"):
+     * Marks original slot as `cancelled_by_faculty` with notes "Replaced by [Subject]" (zero penalty)
+     * and inserts a date-locked ExtraSlotEntity for the replacement subject at the same time & room.
+     */
+    suspend fun substituteSlotOnlyThisDay(
+        date: String,
+        originalSlot: TimetableSlotEntity,
+        replacementSubject: SubjectEntity,
+        semesterId: Long = 1L
+    ) = withContext(Dispatchers.IO) {
+        db.attendanceLogDao().deleteLogForSlot(date, originalSlot.id)
+        db.attendanceLogDao().insertLog(
+            AttendanceLogEntity(
+                date = date,
+                slotId = originalSlot.id,
+                subjectId = originalSlot.subjectId,
+                status = "cancelled_by_faculty",
+                isProxy = false,
+                isExtraClass = false,
+                notes = "Replaced by ${replacementSubject.name}",
+                timestamp = System.currentTimeMillis(),
+                semesterId = semesterId
+            )
+        )
+        db.extraSlotDao().insertExtraSlot(
+            ExtraSlotEntity(
+                date = date,
+                subjectId = replacementSubject.id,
+                startTime = originalSlot.startTime,
+                endTime = originalSlot.endTime,
+                roomNo = originalSlot.roomNo,
+                tag = "Substitute",
+                semesterId = semesterId
+            )
+        )
+        triggerSilentAutoBackup()
+    }
+
+    /**
+     * Scope 2 ("This Day Onward"):
+     * Closes the old TimetableSlotEntity on `effectiveDate - 1 day` and inserts a new recurring
+     * TimetableSlotEntity for the replacement subject starting on `effectiveDate`.
+     * Past dates remain 100% untouched.
+     */
+    suspend fun substituteSlotThisDayOnward(
+        effectiveDate: String,
+        originalSlot: TimetableSlotEntity,
+        replacementSubject: SubjectEntity,
+        semesterId: Long = 1L
+    ) = withContext(Dispatchers.IO) {
+        val dayBefore = try {
+            java.time.LocalDate.parse(effectiveDate).minusDays(1).toString()
+        } catch (_: Exception) {
+            effectiveDate
+        }
+        // Preserve existing past dates by closing the old slot on the day prior
+        if (originalSlot.effectiveFromDate != null && originalSlot.effectiveFromDate >= effectiveDate) {
+            // If the slot only started today or in the future, replace it in-place cleanly
+            db.timetableSlotDao().updateSlot(
+                originalSlot.copy(
+                    subjectId = replacementSubject.id,
+                    effectiveFromDate = effectiveDate
+                )
+            )
+        } else {
+            db.timetableSlotDao().updateSlot(
+                originalSlot.copy(effectiveUntilDate = dayBefore)
+            )
+            db.timetableSlotDao().insertSlot(
+                TimetableSlotEntity(
+                    id = 0,
+                    dayOfWeek = originalSlot.dayOfWeek,
+                    startTime = originalSlot.startTime,
+                    endTime = originalSlot.endTime,
+                    roomNo = originalSlot.roomNo,
+                    subjectId = replacementSubject.id,
+                    semesterId = semesterId,
+                    effectiveFromDate = effectiveDate,
+                    effectiveUntilDate = originalSlot.effectiveUntilDate
+                )
+            )
+        }
+        triggerSilentAutoBackup()
+    }
+
     suspend fun addNote(note: QuickNoteEntity) = withContext(Dispatchers.IO) {
         db.quickNoteDao().insertNote(note)
         triggerSilentAutoBackup()
@@ -540,6 +645,7 @@ class CampusRepository(
         db.extraSlotDao().deleteAllExtraSlots()
         db.rescheduleOverrideDao().deleteAllOverrides()
         db.testRecordDao().deleteAllTestRecords()
+        db.examDao().deleteAllExams()
         if (!preserveSemesters) {
             db.semesterDao().deleteAllSemesters()
         }
@@ -593,7 +699,7 @@ class CampusRepository(
     suspend fun exportToJson(): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "Caliper")
-        root.put("version", 4)
+        root.put("version", 5)
         root.put("timestamp", System.currentTimeMillis())
 
         // 0. Semesters
@@ -642,6 +748,8 @@ class CampusRepository(
             obj.put("roomNo", slot.roomNo)
             obj.put("subjectId", slot.subjectId)
             obj.put("semesterId", slot.semesterId)
+            obj.put("effectiveFromDate", slot.effectiveFromDate ?: JSONObject.NULL)
+            obj.put("effectiveUntilDate", slot.effectiveUntilDate ?: JSONObject.NULL)
             slotsArray.put(obj)
         }
         root.put("timetable_slots", slotsArray)
@@ -816,6 +924,23 @@ class CampusRepository(
         }
         root.put("test_records", testsArray)
 
+        // 13. Semester Exams
+        val examsList = db.examDao().getAllExams().first()
+        val examsArray = JSONArray()
+        for (ex in examsList) {
+            val obj = JSONObject()
+            obj.put("id", ex.id)
+            obj.put("date", ex.date)
+            obj.put("subjectName", ex.subjectName)
+            obj.put("startTime", ex.startTime)
+            obj.put("endTime", ex.endTime)
+            obj.put("room", ex.room)
+            obj.put("examType", ex.examType)
+            obj.put("semesterId", ex.semesterId)
+            examsArray.put(obj)
+        }
+        root.put("exams", examsArray)
+
         root.toString(2)
     }
 
@@ -890,7 +1015,9 @@ class CampusRepository(
                             endTime = obj.getString("endTime"),
                             roomNo = obj.getString("roomNo"),
                             subjectId = obj.getLong("subjectId"),
-                            semesterId = obj.optLong("semesterId", 1L)
+                            semesterId = obj.optLong("semesterId", 1L),
+                            effectiveFromDate = if (obj.isNull("effectiveFromDate")) null else obj.optString("effectiveFromDate").ifBlank { null },
+                            effectiveUntilDate = if (obj.isNull("effectiveUntilDate")) null else obj.optString("effectiveUntilDate").ifBlank { null }
                         )
                     )
                 }
@@ -1111,6 +1238,28 @@ class CampusRepository(
                     )
                 }
                 if (list.isNotEmpty()) db.testRecordDao().insertTestRecords(list)
+            }
+
+            // 13. Semester Exams (backward-compatible: missing in v2.0.x snapshots defaults to empty)
+            if (root.has("exams")) {
+                val array = root.getJSONArray("exams")
+                val list = mutableListOf<ExamEntity>()
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    list.add(
+                        ExamEntity(
+                            id = obj.optLong("id", 0L),
+                            date = obj.getString("date"),
+                            subjectName = obj.getString("subjectName"),
+                            startTime = obj.optString("startTime", "09:30"),
+                            endTime = obj.optString("endTime", "12:30"),
+                            room = obj.optString("room", "Exam Hall"),
+                            examType = obj.optString("examType", "End-Sem"),
+                            semesterId = obj.optLong("semesterId", 1L)
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) db.examDao().insertExams(list)
             }
 
             triggerSilentAutoBackup(enqueueCloudSync = triggerCloudSync)

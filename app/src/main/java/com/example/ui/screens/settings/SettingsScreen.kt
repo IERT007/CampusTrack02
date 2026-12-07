@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.notification.NotificationHelper
@@ -36,6 +37,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.dialogs.OtaUpdateDialog
 import com.example.ui.theme.CaliperTheme
+import com.example.ui.theme.CaliperThemeMode
 import com.example.ui.theme.CaliperThemePreset
 import com.example.ui.theme.tokensForPreset
 import java.time.LocalDate
@@ -62,6 +64,7 @@ fun SettingsScreen(
     val scrollState = rememberScrollState()
 
     val currentThemePresetKey by viewModel.themePreset.collectAsState()
+    val currentThemeModeKey by viewModel.themeMode.collectAsState()
     val isAudioEnabled by viewModel.isAudioEnabled.collectAsState()
     val isHapticsEnabled by viewModel.isHapticsEnabled.collectAsState()
     val is24HourFormat by viewModel.is24HourFormat.collectAsState()
@@ -172,20 +175,68 @@ fun SettingsScreen(
                     .fillMaxSize()
                     .verticalScroll(scrollState)
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 110.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // SECTION 1: Live Theme Preset Engine (5 Presets)
-                SettingsSectionHeader("THEME ENGINE & COLOR PRESETS", Icons.Default.Palette, colors.primaryAccent)
+                // SECTION 1: Appearance (Light / Dark / System + 5 Theme Presets)
+                SettingsSectionHeader("APPEARANCE & DISPLAY", Icons.Default.Palette, colors.primaryAccent)
 
                 GlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("theme_preset_picker_card"),
-                    borderColors = listOf(colors.primaryAccent.copy(alpha = 0.4f), Color.Transparent)
+                        .testTag("theme_preset_picker_card")
                 ) {
                     Text(
-                        text = "LIVE THEME PRESET (INSTANT RE-THEME)",
+                        text = "APPEARANCE MODE",
+                        color = colors.textSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // ColorOS 3-Way Segmented Theme Mode Selector (Dark | Light | System)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceVariant)
+                            .padding(4.dp)
+                            .testTag("theme_mode_segmented_control"),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CaliperThemeMode.entries.forEach { mode ->
+                            val isSelected = currentThemeModeKey.equals(mode.key, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (isSelected) colors.primaryAccent else Color.Transparent)
+                                    .clickable {
+                                        CaliperSoundManager.playSnap(view)
+                                        CaliperHapticManager.tick(context)
+                                        viewModel.setThemeMode(mode.key)
+                                    }
+                                    .padding(vertical = 9.dp)
+                                    .testTag("theme_mode_${mode.key}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.displayName,
+                                    color = if (isSelected) colors.onPrimaryAccent else colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "COLOR PRESET",
                         color = colors.textSecondary,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -195,24 +246,27 @@ fun SettingsScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CaliperThemePreset.entries.forEach { preset ->
-                            val previewTokens = remember(preset) { tokensForPreset(preset) }
+                            val previewTokens = remember(preset, colors.isDark) {
+                                tokensForPreset(preset, isDark = colors.isDark)
+                            }
                             val isSelected = (currentThemePresetKey == preset.key)
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(
-                                        if (isSelected) colors.primaryAccent.copy(alpha = 0.14f)
-                                        else colors.surface
+                                        if (isSelected) colors.primaryAccent.copy(alpha = 0.12f)
+                                        else colors.surfaceVariant
                                     )
                                     .border(
                                         width = if (isSelected) 1.dp else 0.5.dp,
                                         color = if (isSelected) colors.primaryAccent else colors.border,
-                                        shape = RoundedCornerShape(12.dp)
+                                        shape = RoundedCornerShape(14.dp)
                                     )
                                     .clickable {
                                         CaliperSoundManager.playSnap(view)
+                                        CaliperHapticManager.tick(context)
                                         viewModel.setThemePreset(preset.key)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -224,13 +278,12 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    // Live Palette Preview Capsule
                                     Box(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(CircleShape)
                                             .background(previewTokens.background)
-                                            .border(1.dp, previewTokens.border, CircleShape),
+                                            .border(0.8.dp, previewTokens.border, CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Row(
@@ -361,58 +414,74 @@ fun SettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 CaliperSoundManager.playSnap(view)
                                 CaliperHapticManager.tick(context)
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, colors.primaryAccent.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.surfaceVariant,
+                                contentColor = colors.primaryAccent
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Click", fontSize = 10.sp, color = colors.primaryAccent)
+                            Text("Click", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
 
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 CaliperSoundManager.playSuccess()
                                 CaliperHapticManager.successClick(context)
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, colors.safeGreen.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.surfaceVariant,
+                                contentColor = colors.safeGreen
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Present", fontSize = 10.sp, color = colors.safeGreen)
+                            Text("Present", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
 
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 CaliperSoundManager.playThud()
                                 CaliperHapticManager.bunkDoubleTap(context)
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, colors.dangerRed.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.surfaceVariant,
+                                contentColor = colors.dangerRed
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Bunk", fontSize = 10.sp, color = colors.dangerRed)
+                            Text("Bunk", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
 
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 CaliperSoundManager.playPip()
                                 CaliperHapticManager.tick(context)
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, colors.warnAmber.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.surfaceVariant,
+                                contentColor = colors.warnAmber
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Pip", fontSize = 10.sp, color = colors.warnAmber)
+                            Text("Pip", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -460,13 +529,14 @@ fun SettingsScreen(
                     )
                 }
 
+                // SECTION 3B: Exam Schedule Management (v2.1.0)
+                SettingsSectionHeader("EXAM SCHEDULE", Icons.Default.EventNote, colors.primaryAccent)
+                ExamScheduleCard(viewModel = viewModel)
+
                 // SECTION 4: System Notifications & Background Alarms Hub
                 SettingsSectionHeader("NOTIFICATIONS & ALARM ENGINE", Icons.Default.NotificationsActive, colors.safeGreen)
 
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    borderColors = listOf(colors.safeGreen.copy(alpha = 0.35f), Color.Transparent)
-                ) {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
                     NotificationSettingItem(
                         icon = Icons.Default.WbSunny,
                         title = "07:30 AM Morning Briefing",
@@ -495,28 +565,28 @@ fun SettingsScreen(
                             )
                             Toast.makeText(context, "Pre-lecture notification ping dispatched!", Toast.LENGTH_SHORT).show()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen.copy(alpha = 0.15f)),
-                        border = BorderStroke(0.5.dp, colors.safeGreen),
-                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.safeGreen.copy(alpha = 0.14f),
+                            contentColor = colors.safeGreen
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.Send, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Send Test Pre-Lecture Ping", color = colors.safeGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Send Test Pre-Lecture Ping", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
                 // SECTION 4B: Offline-First Supabase Cloud Auto-Sync
-                SettingsSectionHeader("CLOUD BACKUP & SYNC (SUPABASE)", Icons.Default.CloudDone, colors.safeGreen)
+                SettingsSectionHeader("CLOUD BACKUP & SYNC", Icons.Default.CloudDone, colors.safeGreen)
                 CloudBackupSyncCard(viewModel = viewModel)
 
-                // SECTION 5: Data Auto-Vault & Cloud-Free Storage Hub
+                // SECTION 5: Data Auto-Vault & Local Backup Hub
                 SettingsSectionHeader("DATA AUTO-VAULT & BACKUP", Icons.Default.CloudSync, colors.primaryAccent)
 
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    borderColors = listOf(colors.primaryAccent.copy(alpha = 0.35f), Color.Transparent)
-                ) {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -534,11 +604,12 @@ fun SettingsScreen(
                                 Text("Silent Background Auto-Vault", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Text(
-                                text = "Serializes to context.filesDir/caliper_vault_snapshot.json on every commit",
+                                text = "Auto-backup active",
                                 color = colors.textSecondary,
                                 fontSize = 11.sp
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = {
                                 viewModel.triggerAutoBackup()
@@ -546,12 +617,15 @@ fun SettingsScreen(
                                 CaliperHapticManager.successClick(context)
                                 Toast.makeText(context, "Auto-Vault snapshot captured!", Toast.LENGTH_SHORT).show()
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.18f)),
-                            border = BorderStroke(0.5.dp, colors.primaryAccent),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                contentColor = colors.primaryAccent
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("Vault Now", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Vault Now", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -559,7 +633,7 @@ fun SettingsScreen(
                     HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Text("Storage Access Framework (SAF) File Operations:", color = colors.textSecondary, fontSize = 11.sp)
+                    Text("Local JSON Backup", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
@@ -572,14 +646,17 @@ fun SettingsScreen(
                                 CaliperHapticManager.tick(context)
                                 exportLauncher.launch("caliper_academic_vault_${System.currentTimeMillis()}.json")
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.15f)),
-                            border = BorderStroke(0.5.dp, colors.primaryAccent),
-                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                contentColor = colors.primaryAccent
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Export JSON", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Export JSON", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
 
                         Button(
@@ -588,14 +665,17 @@ fun SettingsScreen(
                                 CaliperHapticManager.tick(context)
                                 importLauncher.launch(arrayOf("application/json", "text/*"))
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen.copy(alpha = 0.15f)),
-                            border = BorderStroke(0.5.dp, colors.safeGreen),
-                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.safeGreen.copy(alpha = 0.14f),
+                                contentColor = colors.safeGreen
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.FileDownload, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Restore JSON", color = colors.safeGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Restore JSON", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -603,10 +683,7 @@ fun SettingsScreen(
                 // SECTION 6: Curriculum & Semester Timetable Engine
                 SettingsSectionHeader("CURRICULUM & ENGINE PRESETS", Icons.Default.School, colors.dangerRed)
 
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    borderColors = listOf(colors.dangerRed.copy(alpha = 0.35f), Color.Transparent)
-                ) {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column {
                         Text(
                             text = "IERT Prayagraj 3rd Semester",
@@ -625,8 +702,8 @@ fun SettingsScreen(
                     Text(
                         text = "• ME-301 Manufacturing Process (Theory)\n• ME-302 Thermal Engineering (Theory)\n• ME-303W Workshop Practice (Workshop)\n• ED-301 M/C Drawing 1 (Drafting/Lab)\n• CS-301 Computer Lecture (Theory)\n• ME-304 Material Science (Theory)\n• ME-305L Computer / Thermal Lab (Lab)",
                         color = colors.textSecondary,
-                        fontSize = 10.sp,
-                        lineHeight = 15.sp
+                        fontSize = 10.5.sp,
+                        lineHeight = 16.sp
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -637,32 +714,38 @@ fun SettingsScreen(
                     ) {
                         Button(
                             onClick = { showResetConfirmation = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.warnAmber.copy(alpha = 0.15f)),
-                            border = BorderStroke(0.5.dp, colors.warnAmber),
-                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.warnAmber.copy(alpha = 0.14f),
+                                contentColor = colors.warnAmber
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.RestartAlt, contentDescription = null, tint = colors.warnAmber, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reload IERT", color = colors.warnAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Reload IERT", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
 
                         Button(
                             onClick = { showWipeConfirmation = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed.copy(alpha = 0.15f)),
-                            border = BorderStroke(0.5.dp, colors.dangerRed),
-                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.dangerRed.copy(alpha = 0.14f),
+                                contentColor = colors.dangerRed
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.dangerRed, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Wipe Records", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Wipe Records", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
                 // SECTION 7: In-App GitHub Releases OTA Updater
-                SettingsSectionHeader("APP UPDATES (GITHUB RELEASES OTA)", Icons.Default.SystemUpdate, colors.primaryAccent)
+                SettingsSectionHeader("APP UPDATES (OTA)", Icons.Default.SystemUpdate, colors.primaryAccent)
                 AppUpdatesOtaCard(viewModel = viewModel)
 
                 Box(
@@ -672,8 +755,18 @@ fun SettingsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("CALIPER ACADEMIC OS • V2.0.0", color = colors.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        Text("IERT Mechanical & Tool Engineering • Offline-First + Cloud Sync", color = colors.textMuted, fontSize = 9.sp)
+                        Text(
+                            text = "CALIPER ACADEMIC OS • V${BuildConfig.VERSION_NAME}",
+                            color = colors.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                        Text(
+                            text = "IERT Mechanical & Tool Engineering • Offline-First + Cloud Sync",
+                            color = colors.textMuted,
+                            fontSize = 9.sp
+                        )
                     }
                 }
             }
@@ -791,19 +884,34 @@ private fun NotificationSettingItem(
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(colors.safeGreen.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(17.dp))
         }
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Text(description, color = colors.textSecondary, fontSize = 10.sp)
+            Text(title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(description, color = colors.textSecondary, fontSize = 11.sp, lineHeight = 14.sp)
         }
-        Text("Active", color = colors.safeGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Spacer(modifier = Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.safeGreen.copy(alpha = 0.14f))
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = "Active",
+                color = colors.safeGreen,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 

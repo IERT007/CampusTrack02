@@ -3,9 +3,6 @@ package com.example.ui.screens.today
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,15 +18,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -37,11 +31,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.audio.CaliperHardwareEngine
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
+import com.example.data.local.entity.AttendanceLogEntity
 import com.example.data.local.entity.CustomActivityEntity
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TestRecordEntity
@@ -49,20 +44,19 @@ import com.example.data.local.entity.TimetableSlotEntity
 import com.example.ui.MainViewModel
 import com.example.ui.SlotDisplayItem
 import com.example.ui.components.GlassCard
-import com.example.ui.components.StrictnessBadge
-import com.example.ui.components.TypeBadge
 import com.example.ui.dialogs.EditSlotDialog
 import com.example.ui.dialogs.HolidayManagerDialog
 import com.example.ui.dialogs.RetroactiveDatePickerDialog
 import com.example.ui.dialogs.WeeklyTimetableEditorDialog
+import com.example.ui.screens.audit.TodoBottomSheet
 import com.example.ui.theme.CaliperTheme
-import com.example.ui.theme.fluidTouchFeedback
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /**
- * TodayScreen — CALIPER v2.0 Daily Operations Console
- * Centralized CaliperTheme.colors token usage throughout with zero hardcoded hex colors.
+ * TodayScreen — CALIPER v2.1 ColorOS Minimal Daily Operations Console
+ * Clean 7-day strip, Pinned Today's Focus To-Do card, Exam Day Hero mode,
+ * Compact Quick Mark sheet, and Slim Expandable Lecture Cards with One-Tap Substitute.
  */
 @Composable
 fun TodayScreen(
@@ -77,35 +71,41 @@ fun TodayScreen(
     val slotItems by viewModel.currentDaySlots.collectAsState()
     val currentHoliday by viewModel.currentHoliday.collectAsState()
     val holidayRanges by viewModel.holidayRanges.collectAsState()
-    val dayStatus by viewModel.selectedDayStatus.collectAsState()
     val hasAutoVault by viewModel.hasAutoVault.collectAsState()
     val allSlots by viewModel.slots.collectAsState()
     val subjects by viewModel.subjects.collectAsState()
     val testRecords by viewModel.testRecords.collectAsState()
     val customActivities by viewModel.currentDayActivities.collectAsState()
     val orphanExtraLogs by viewModel.currentDayOrphanExtraLogs.collectAsState()
+    val todoTasks by viewModel.todoTasks.collectAsState()
+    val allExams by viewModel.exams.collectAsState()
+    val currentDayExams by viewModel.currentDayExams.collectAsState()
 
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
 
     var showExtraClassDialog by remember { mutableStateOf(false) }
+    var showAddExamDialog by remember { mutableStateOf(false) }
+    var showQuickMarkSheet by remember { mutableStateOf(false) }
+    var showTodoBottomSheet by remember { mutableStateOf(false) }
     var showWeeklyTimetableDialog by remember { mutableStateOf(false) }
     var showHolidayManagerDialog by remember { mutableStateOf(false) }
     var showDatePickerDialog by remember { mutableStateOf(false) }
     var showSemesterDatesDialog by remember { mutableStateOf(false) }
     var editingSlot by remember { mutableStateOf<TimetableSlotEntity?>(null) }
-    var showMarkedTray by remember { mutableStateOf(false) }
+    var substitutingSlot by remember { mutableStateOf<SlotDisplayItem?>(null) }
     var reschedulingSlot by remember { mutableStateOf<SlotDisplayItem?>(null) }
     var enteringMarksForTest by remember { mutableStateOf<Pair<TestRecordEntity, String>?>(null) }
     var extraSlotPendingDelete by remember { mutableStateOf<SlotDisplayItem?>(null) }
+    var showMarkedTray by remember { mutableStateOf(false) }
 
     var showNotificationPermissionBanner by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.POST_NOTIFICATIONS
-                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.POST_NOTIFICATIONS
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
         )
     }
 
@@ -130,29 +130,26 @@ fun TodayScreen(
             today
         }
     }
-    val isPastDate = parsedSelectedDate.isBefore(today)
 
     val isPreSemester = selectedDateStr < semesterStartDate
     val isPostSemester = selectedDateStr > semesterEndDate
+    val isExamDay = currentDayExams.isNotEmpty()
+    val examDatesSet = remember(allExams) { allExams.map { it.date }.toSet() }
 
     val dayName = remember(parsedSelectedDate) {
         parsedSelectedDate.format(DateTimeFormatter.ofPattern("EEEE"))
     }
     val formattedDate = remember(parsedSelectedDate) {
-        parsedSelectedDate.format(DateTimeFormatter.ofPattern("EEE, dd MMM yyyy"))
+        parsedSelectedDate.format(DateTimeFormatter.ofPattern("EEE, dd MMM"))
     }
 
     val upcomingSlots = remember(slotItems) { slotItems.filter { it.currentLog == null } }
     val markedSlots = remember(slotItems) { slotItems.filter { it.currentLog != null } }
     val totalMarkedCount = markedSlots.size + orphanExtraLogs.size
     val totalPeriodsCount = slotItems.size + orphanExtraLogs.size
-    val attendedCount = remember(markedSlots, orphanExtraLogs) {
-        markedSlots.count { it.currentLog?.status == "attended" } +
-            orphanExtraLogs.count { it.first.status == "attended" }
-    }
 
     val dateStripList = remember(today) {
-        (-14..14).map { offset ->
+        (-14..21).map { offset ->
             val date = today.plusDays(offset.toLong())
             val dateStr = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
             val dayLabel = date.format(DateTimeFormatter.ofPattern("EEE"))
@@ -173,109 +170,95 @@ fun TodayScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 92.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Auto-Vault Restore Banner
+        // Auto-Vault Restore Banner (if DB empty)
         if (hasAutoVault && subjects.isEmpty() && allSlots.isEmpty()) {
             item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    innerPadding = 10.dp,
-                    backgroundColor = colors.primaryAccent.copy(alpha = 0.16f),
-                    borderColors = listOf(colors.primaryAccent, Color.Transparent)
-                ) {
+                GlassCard(modifier = Modifier.fillMaxWidth(), innerPadding = 14.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primaryAccent.copy(alpha = 0.22f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("AUTO-BACKUP VAULT FOUND", color = colors.primaryAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text("Restore previous semester timetable", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Local Backup Available",
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Restore your saved timetable and attendance logs.",
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp
+                            )
                         }
-
+                        Spacer(modifier = Modifier.width(10.dp))
                         Button(
-                            onClick = {
-                                CaliperHardwareEngine.pulseHaptic(context, true)
-                                viewModel.restoreFromAutoVault { success ->
-                                    if (success) {
-                                        viewModel.scheduleAllLectureAlerts()
-                                        viewModel.scheduleAllDeadlineAlerts()
-                                    }
-                                }
-                            },
+                            onClick = { viewModel.restoreFromAutoVault {} },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.primaryAccent,
                                 contentColor = colors.onPrimaryAccent
                             ),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("Restore", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Restore", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
 
-        // Notification Permission Prompt Banner
+        // Notification Permission Banner (Android 13+)
         if (showNotificationPermissionBanner) {
             item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    innerPadding = 10.dp,
-                    backgroundColor = colors.warnAmber.copy(alpha = 0.15f),
-                    borderColors = listOf(colors.warnAmber.copy(alpha = 0.6f), Color.Transparent)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.warnAmber, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("PRE-CLASS ALERTS DISABLED", color = colors.warnAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text("Enable reminders 10m prior to lab / lecture", color = colors.textPrimary, fontSize = 11.5.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Enable lecture & deadline reminders",
+                            color = colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
                         }
-
-                        Button(
-                            onClick = {
-                                CaliperHardwareEngine.pulseHaptic(context)
-                                notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.warnAmber),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("Allow", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                    ) {
+                        Text("Allow", color = colors.primaryAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // 1. Date Navigation & Interactive Horizontal Week Strip
+        // 1. Clean Borderless 7-Day Week Strip & Date Navigation Row
         item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -284,477 +267,378 @@ fun TodayScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable {
-                            CaliperSoundManager.playSnap(view)
-                            CaliperHapticManager.tick(context)
-                            showDatePickerDialog = true
-                        }
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                showDatePickerDialog = true
+                            }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("today_date_jump_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.CalendarToday,
-                            contentDescription = "Pick Date",
-                            tint = colors.primaryAccent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = formattedDate,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = null,
-                            tint = colors.primaryAccent,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Jump to Date",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                CaliperSoundManager.playSnap(view)
-                                CaliperHapticManager.tick(context)
-                                viewModel.setSelectedDate(parsedSelectedDate.minusDays(1).format(DateTimeFormatter.ISO_LOCAL_DATE))
-                            },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Previous Day",
-                                tint = colors.primaryAccent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         if (!isToday) {
-                            TextButton(
-                                onClick = {
-                                    CaliperSoundManager.playSnap(view)
-                                    CaliperHapticManager.tick(context)
-                                    viewModel.setSelectedDate(todayStr)
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f))
+                                    .clickable { viewModel.resetToToday() }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .testTag("jump_to_today_btn")
                             ) {
-                                Text("Today", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Today",
+                                    color = colors.primaryAccent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
-
-                        IconButton(
-                            onClick = {
-                                CaliperSoundManager.playSnap(view)
-                                CaliperHapticManager.tick(context)
-                                viewModel.setSelectedDate(parsedSelectedDate.plusDays(1).format(DateTimeFormatter.ISO_LOCAL_DATE))
-                            },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "Next Day",
-                                tint = colors.primaryAccent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-
-                LazyRow(
-                    state = dateStripLazyState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surfaceVariant.copy(alpha = 0.7f))
-                        .border(0.5.dp, colors.border.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                        .padding(vertical = 4.dp, horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    items(dateStripList, key = { it.second }) { item ->
-                        val (stripDate, stripDateStr, dayPair) = item
-                        val (dayLabel, dayNum) = dayPair
-                        val isSelected = (stripDateStr == selectedDateStr)
-                        val isDayToday = stripDate.isEqual(today)
-                        val isDayPast = stripDate.isBefore(today)
-
-                        val animatedAlpha by animateFloatAsState(
-                            targetValue = if (isSelected) 0.28f else if (isDayToday) 0.12f else 0.0f,
-                            label = "stripAlpha"
-                        )
-                        val animatedBorderColor by animateColorAsState(
-                            targetValue = if (isSelected) colors.primaryAccent else if (isDayToday) colors.primaryAccent.copy(alpha = 0.5f) else Color.Transparent,
-                            label = "stripBorder"
-                        )
-
                         Box(
                             modifier = Modifier
-                                .width(42.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(colors.primaryAccent.copy(alpha = animatedAlpha))
-                                .border(1.dp, animatedBorderColor, RoundedCornerShape(7.dp))
-                                .fluidTouchFeedback {
-                                    CaliperSoundManager.playSnap(view)
-                                    CaliperHapticManager.tick(context)
-                                    viewModel.setSelectedDate(stripDateStr)
-                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surface)
+                                .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
                                 .clickable {
                                     CaliperSoundManager.playSnap(view)
-                                    CaliperHapticManager.tick(context)
-                                    viewModel.setSelectedDate(stripDateStr)
+                                    showSemesterDatesDialog = true
                                 }
-                                .padding(vertical = 4.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = dayLabel,
-                                    fontSize = 9.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) colors.primaryAccent else (if (isDayPast) colors.textSecondary else colors.textMuted)
-                                )
-                                Text(
-                                    text = "$dayNum",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isSelected || isDayToday) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected || isDayToday) colors.primaryAccent else colors.textPrimary
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (isPastDate) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.warnAmber.copy(alpha = 0.15f))
-                            .border(0.5.dp, colors.warnAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.History, contentDescription = null, tint = colors.warnAmber, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Retroactive Mode: Updates logged for $formattedDate",
-                                color = colors.warnAmber,
-                                fontSize = 10.5.sp,
+                                text = "Term",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
-            }
-        }
 
-        // SEMESTER TIMELINE BOUNDARY BANNERS
-        if (isPreSemester) {
-            item {
-                GlassCard(
+                // Borderless Clean Date Strip
+                LazyRow(
+                    state = dateStripLazyState,
                     modifier = Modifier.fillMaxWidth(),
-                    innerPadding = 12.dp,
-                    backgroundColor = colors.primaryAccent.copy(alpha = 0.14f),
-                    borderColors = listOf(colors.primaryAccent, Color.Transparent)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.HourglassEmpty, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(24.dp))
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = "Pre-Semester / Session Not Started",
-                                    color = colors.textPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Curriculum begins on $semesterStartDate. Regular slots will activate then.",
-                                    color = colors.textSecondary,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
+                    items(dateStripList, key = { it.second }) { (_, dateStr, labelPair) ->
+                        val (dayLabel, dayNum) = labelPair
+                        val isSelected = (dateStr == selectedDateStr)
+                        val isTodayTile = (dateStr == todayStr)
+                        val hasExam = dateStr in examDatesSet
 
-                        IconButton(
-                            onClick = { showSemesterDatesDialog = true },
-                            modifier = Modifier.size(28.dp)
+                        Column(
+                            modifier = Modifier
+                                .width(46.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    when {
+                                        isSelected -> colors.primaryAccent
+                                        isTodayTile -> colors.surface
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .clickable { viewModel.setSelectedDate(dateStr) }
+                                .padding(vertical = 8.dp)
+                                .testTag("date_strip_$dateStr"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Default.EditCalendar, contentDescription = "Edit Dates", tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        if (isPostSemester) {
-            item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    innerPadding = 12.dp,
-                    backgroundColor = colors.primaryAccent.copy(alpha = 0.14f),
-                    borderColors = listOf(colors.primaryAccent, Color.Transparent)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Celebration, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(24.dp))
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = "Semester Concluded / Preparation Leave",
-                                    color = colors.textPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Official semester ended on $semesterEndDate. Best wishes for term exams!",
-                                    color = colors.textSecondary,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { showSemesterDatesDialog = true },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(Icons.Default.EditCalendar, contentDescription = "Edit Dates", tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Ultra-Compact "Live Day Operations" Card
-        if (!isPreSemester && !isPostSemester) {
-            item {
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("today_hero_card"),
-                    innerPadding = 10.dp,
-                    borderColors = listOf(colors.primaryAccent.copy(alpha = 0.35f), Color.Transparent)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = dayLabel.take(3),
+                                color = if (isSelected) colors.onPrimaryAccent.copy(alpha = 0.85f) else colors.textSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = dayNum.toString(),
+                                color = if (isSelected) colors.onPrimaryAccent else colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = if (isSelected || isTodayTile) FontWeight.Bold else FontWeight.Medium
+                            )
+                            // Subtle indicator dot (Exam or Today)
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(4.dp)
                                     .clip(CircleShape)
-                                    .background(if (isToday) colors.safeGreen else colors.warnAmber)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "$dayName • $totalPeriodsCount Classes",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
+                                    .background(
+                                        when {
+                                            hasExam && isSelected -> colors.onPrimaryAccent
+                                            hasExam -> colors.warnAmber
+                                            isTodayTile && !isSelected -> colors.primaryAccent
+                                            else -> Color.Transparent
+                                        }
+                                    )
                             )
                         }
+                    }
+                }
+            }
+        }
 
+        // 2. Pinned Front To-Do Strip ("Today's Focus")
+        item {
+            TodaysFocusTodoCard(
+                tasks = todoTasks,
+                subjects = subjects,
+                onToggleTask = { id, completed ->
+                    viewModel.toggleTodoTaskCompleted(id, completed)
+                },
+                onOpenFullSheet = { showTodoBottomSheet = true }
+            )
+        }
+
+        // 3. Holiday Banner (if declared)
+        if (currentHoliday != null) {
+            item {
+                val holiday = currentHoliday!!
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Rounded.BeachAccess,
+                            contentDescription = null,
+                            tint = colors.warnAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = holiday.title,
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${holiday.startDate} to ${holiday.endDate} • Holiday",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    TextButton(onClick = { viewModel.applyHolidayToCurrentDay(holiday.title) }) {
+                        Text("Apply Off", color = colors.warnAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 4. Compact Schedule Header ("Monday • X Classes") + Quick Mark Pill + "+ Event" Pill
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        isExamDay -> "$dayName • ${currentDayExams.size} Exam${if (currentDayExams.size > 1) "s" else ""}"
+                        isPostSemester -> "$dayName • Exam Period"
+                        else -> "$dayName • $totalPeriodsCount ${if (totalPeriodsCount == 1) "Class" else "Classes"}"
+                    },
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!isExamDay && totalPeriodsCount > 0) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.primaryAccent.copy(alpha = 0.14f))
-                                .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(colors.surface)
+                                .border(0.5.dp, colors.border, RoundedCornerShape(16.dp))
+                                .clickable {
+                                    CaliperSoundManager.playSnap(view)
+                                    CaliperHapticManager.tick(context)
+                                    showQuickMarkSheet = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("quick_mark_pill_btn")
                         ) {
                             Text(
-                                text = "$attendedCount/$totalPeriodsCount Marked",
+                                text = "Quick Mark",
+                                color = colors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                showExtraClassDialog = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("add_extra_event_btn")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Add Event",
+                                tint = colors.primaryAccent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Event",
                                 color = colors.primaryAccent,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                CaliperSoundManager.playSuccess()
-                                CaliperHapticManager.successClick(context)
-                                viewModel.markWholeDayPresent()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen.copy(alpha = 0.16f)),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.safeGreen.copy(alpha = 0.55f)),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .testTag("bulk_present_btn")
-                        ) {
-                            Icon(Icons.Default.DoneAll, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("All Present", color = colors.safeGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        Button(
-                            onClick = {
-                                CaliperSoundManager.playThud()
-                                CaliperHapticManager.bunkDoubleTap(context)
-                                viewModel.markMassBunkOrOff("mass_bunk")
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed.copy(alpha = 0.16f)),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.dangerRed.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .testTag("bulk_bunk_btn")
-                        ) {
-                            Icon(Icons.Default.GroupOff, contentDescription = null, tint = colors.dangerRed, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Mass Bunk", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        Button(
-                            onClick = {
-                                CaliperSoundManager.playSnap(view)
-                                CaliperHapticManager.tick(context)
-                                viewModel.markMassBunkOrOff("strike")
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.surface),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.75.dp, colors.border),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .testTag("bulk_off_btn")
-                        ) {
-                            Icon(Icons.Default.Block, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("College Off", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    if (dayStatus != null && dayStatus?.leaveCategory != "none") {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.warnAmber.copy(alpha = 0.14f))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "Status: ${dayStatus?.notes ?: dayStatus?.leaveCategory}",
-                                color = colors.warnAmber,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        // Institutional Holiday / Break Banner
-        if (currentHoliday != null) {
+        // 5. EXAM DAY MODE: Show Exam Day Hero Cards (regular weekly lectures suppressed)
+        if (isExamDay) {
+            items(currentDayExams, key = { "exam_${it.id}" }) { exam ->
+                ExamDayHeroCard(
+                    exam = exam,
+                    onDelete = { viewModel.deleteExam(exam.id) }
+                )
+            }
+        } else if (isPostSemester) {
+            // Post-semester exam prep hero card
             item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    innerPadding = 10.dp,
-                    backgroundColor = colors.warnAmber.copy(alpha = 0.16f),
-                    borderColors = listOf(colors.warnAmber.copy(alpha = 0.6f), Color.Transparent)
-                ) {
-                    Row(
+                GlassCard(modifier = Modifier.fillMaxWidth(), innerPadding = 18.dp) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.EventBusy, contentDescription = null, tint = colors.warnAmber, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("OFFICIAL INSTITUTIONAL CLOSURE", color = colors.warnAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(currentHoliday?.title ?: "Holiday", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
+                        Icon(
+                            imageVector = Icons.Rounded.School,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "Semester Classes Concluded",
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Regular timetable is paused after $semesterEndDate. Schedule semester exams to track halls and countdowns.",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
                         Button(
-                            onClick = {
-                                CaliperHardwareEngine.pulseHaptic(context, true)
-                                viewModel.applyHolidayToCurrentDay(currentHoliday?.title ?: "Holiday")
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.warnAmber),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            onClick = { showAddExamDialog = true },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primaryAccent,
+                                contentColor = colors.onPrimaryAccent
+                            ),
+                            shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text("Sync Off", color = Color.Black, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Schedule Exam", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
-        }
-
-        // 3. Dynamic Slot Timeline Header with Fixed "+ Extra Event" Button (Zero Duplicate Plus)
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "SCHEDULE & ACTIVITIES",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textSecondary,
-                        letterSpacing = 0.5.sp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.16f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+        } else if (isPreSemester && slotItems.isEmpty()) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), innerPadding = 18.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val totalRemaining = upcomingSlots.size + customActivities.size
-                        Text("$totalRemaining items", color = colors.primaryAccent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Before Semester Start",
+                            color = colors.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Regular classes begin on $semesterStartDate.",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
                     }
                 }
-
-                Button(
-                    onClick = {
-                        CaliperSoundManager.playSnap(view)
-                        CaliperHapticManager.tick(context)
-                        showExtraClassDialog = true
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.16f)),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.55f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    modifier = Modifier
-                        .height(30.dp)
-                        .testTag("add_extra_class_btn")
-                ) {
-                    Text("+ Extra Event", color = colors.primaryAccent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            }
+        } else if (slotItems.isEmpty() && customActivities.isEmpty() && orphanExtraLogs.isEmpty()) {
+            // Empty day / Sunday
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), innerPadding = 20.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EventAvailable,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            text = if (parsedSelectedDate.dayOfWeek.value == 7) "Sunday • Off Day" else "No Classes Scheduled",
+                            color = colors.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Tap + Event to add an extra class, exam, or activity.",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }
 
-        // 1-Day Custom Activities
+        // 6. Custom 1-Day Activities
         if (customActivities.isNotEmpty()) {
-            items(customActivities, key = { "custom_act_${it.id}" }) { activity ->
+            items(customActivities, key = { "activity_${it.id}" }) { activity ->
                 CustomActivityCard(
                     activity = activity,
                     onDelete = { viewModel.deleteCustomActivity(activity.id) }
@@ -762,129 +646,15 @@ fun TodayScreen(
             }
         }
 
-        // Slot Rendering
-        if (isPreSemester || isPostSemester) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth(), innerPadding = 16.dp) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            imageVector = if (isPreSemester) Icons.Default.HourglassEmpty else Icons.Default.Celebration,
-                            contentDescription = null,
-                            tint = colors.primaryAccent,
-                            modifier = Modifier.size(36.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = if (isPreSemester) "Session Not Yet Active" else "Term Completed",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = if (isPreSemester) "Standard timetable begins on $semesterStartDate."
-                            else "Semester concluded on $semesterEndDate.",
-                            fontSize = 11.5.sp,
-                            color = colors.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-        } else if (slotItems.isEmpty() && customActivities.isEmpty()) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth(), innerPadding = 16.dp) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(Icons.Default.Weekend, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(36.dp))
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "No Scheduled Classes for $dayName",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = if (dayName.equals("Sunday", ignoreCase = true)) {
-                                "Sunday / Institutional Break. Revise workshop journals or drawing sheets."
-                            } else {
-                                "No recurring slots set for $dayName. Tap below to configure schedule."
-                            },
-                            fontSize = 11.5.sp,
-                            color = colors.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                CaliperSoundManager.playSnap(view)
-                                CaliperHapticManager.tick(context)
-                                showWeeklyTimetableDialog = true
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.18f)),
-                            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.65f)),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.EditCalendar, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Configure $dayName Slots", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        } else if (upcomingSlots.isEmpty() && customActivities.isEmpty()) {
-            item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    innerPadding = 10.dp,
-                    borderColors = listOf(colors.safeGreen.copy(alpha = 0.55f), Color.Transparent)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(colors.safeGreen.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "All Periods Logged For Today!",
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${markedSlots.size} of ${slotItems.size} recorded. Expand tray below to review or undo.",
-                                color = colors.textSecondary,
-                                fontSize = 10.5.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Primary Upcoming Slots (regular slots strictly suppressed outside semester; date-specific extras still allowed)
-        items(upcomingSlots, key = { it.slot.id }) { item ->
+        // 7. Pending / Unmarked Lecture Cards (Slim Expandable)
+        items(upcomingSlots, key = { "slot_${it.slot.id}" }) { item ->
             val slotTest = testRecords.find { it.slotId == item.slot.id && it.date == selectedDateStr }
             val isExtra = item.slot.roomNo.contains("Extra", ignoreCase = true) || item.isDateSpecificExtra
-            SlotCard(
+            SlimExpandableLectureCard(
                 item = item,
                 testRecord = slotTest,
-                selectedDate = selectedDateStr,
                 onEditClick = if (!item.isDateSpecificExtra) { { editingSlot = item.slot } } else null,
+                onSubstituteClick = if (!item.isDateSpecificExtra) { { substitutingSlot = item } } else null,
                 onDeleteSlot = {
                     CaliperHapticManager.tick(context)
                     if (item.isDateSpecificExtra) {
@@ -934,49 +704,45 @@ fun TodayScreen(
             )
         }
 
-        // 5. Completed / Marked Slots + Orphan Extra Logs Expandable Tray (Home-Audit Synchronized)
+        // 8. Marked Periods Expandable Tray (Home-Audit Synchronized, includes Orphan Extra Logs)
         if (markedSlots.isNotEmpty() || orphanExtraLogs.isNotEmpty()) {
             item {
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surfaceVariant.copy(alpha = 0.75f))
-                        .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(16.dp))
                         .clickable {
                             CaliperSoundManager.playSnap(view)
                             showMarkedTray = !showMarkedTray
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("marked_periods_tray_toggle")
+                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                        .testTag("marked_periods_tray_toggle"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (showMarkedTray) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = colors.primaryAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Marked Periods ($totalMarkedCount / $totalPeriodsCount)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
-                        }
-
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (showMarkedTray) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (showMarkedTray) "Tap to Collapse" else "Tap to Inspect / Undo",
-                            fontSize = 10.5.sp,
-                            color = colors.textSecondary
+                            text = "Marked Periods ($totalMarkedCount/$totalPeriodsCount)",
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
+                    Text(
+                        text = if (showMarkedTray) "Hide" else "Review",
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
 
@@ -984,11 +750,11 @@ fun TodayScreen(
                 items(markedSlots, key = { "marked_${it.slot.id}" }) { item ->
                     val slotTest = testRecords.find { it.slotId == item.slot.id && it.date == selectedDateStr }
                     val isExtra = item.slot.roomNo.contains("Extra", ignoreCase = true) || item.isDateSpecificExtra
-                    MarkedSlotCard(
+                    SlimExpandableLectureCard(
                         item = item,
                         testRecord = slotTest,
-                        selectedDate = selectedDateStr,
                         onEditClick = if (!item.isDateSpecificExtra) { { editingSlot = item.slot } } else null,
+                        onSubstituteClick = if (!item.isDateSpecificExtra) { { substitutingSlot = item } } else null,
                         onDeleteSlot = {
                             CaliperHapticManager.tick(context)
                             if (item.isDateSpecificExtra) {
@@ -1042,7 +808,7 @@ fun TodayScreen(
                     )
                 }
 
-                // Orphan Extra Class Logs (Historical Fallback keeping Home & Audit 100% synced)
+                // Orphan Extra Class Logs (Home-Audit sync)
                 items(orphanExtraLogs, key = { "orphan_extra_${it.first.id}" }) { (log, subject) ->
                     OrphanExtraLogCard(
                         log = log,
@@ -1056,6 +822,36 @@ fun TodayScreen(
                 }
             }
         }
+    }
+
+    // --- Modals & Bottom Sheets ---
+    if (showQuickMarkSheet) {
+        QuickMarkBottomSheet(
+            dateLabel = formattedDate,
+            onDismiss = { showQuickMarkSheet = false },
+            onMarkAllPresent = { viewModel.markWholeDayPresent() },
+            onMarkMassBunk = { viewModel.markMassBunkOrOff("mass_bunk") },
+            onMarkCollegeOff = { viewModel.markMassBunkOrOff("college_holiday") },
+            onOpenTimetable = { showWeeklyTimetableDialog = true },
+            onOpenHolidays = { showHolidayManagerDialog = true }
+        )
+    }
+
+    if (showTodoBottomSheet) {
+        TodoBottomSheet(
+            tasks = todoTasks,
+            subjects = subjects,
+            onDismiss = { showTodoBottomSheet = false },
+            onAddTask = { title, subjectId, dueMillis ->
+                viewModel.addTodoTask(title, subjectId, dueMillis)
+            },
+            onToggleTask = { id, completed ->
+                viewModel.toggleTodoTaskCompleted(id, completed)
+            },
+            onDeleteTask = { id ->
+                viewModel.deleteTodoTask(id)
+            }
+        )
     }
 
     if (showExtraClassDialog) {
@@ -1077,6 +873,36 @@ fun TodayScreen(
             onConfirmCustomActivity = { title, startTime, endTime, loc, countAttendance ->
                 viewModel.saveCustomActivity(selectedDateStr, title, startTime, endTime, loc, countAttendance)
                 showExtraClassDialog = false
+            },
+            onConfirmExam = { date, subjectName, startTime, endTime, room, examType ->
+                viewModel.saveExam(date, subjectName, startTime, endTime, room, examType)
+                showExtraClassDialog = false
+            }
+        )
+    }
+
+    if (showAddExamDialog) {
+        AddEditExamDialog(
+            initialDate = selectedDateStr,
+            subjects = subjects,
+            onDismiss = { showAddExamDialog = false },
+            onSaveExam = { date, subjectName, startTime, endTime, room, examType ->
+                viewModel.saveExam(date, subjectName, startTime, endTime, room, examType)
+            }
+        )
+    }
+
+    substitutingSlot?.let { item ->
+        SubstituteLectureDialog(
+            item = item,
+            selectedDate = selectedDateStr,
+            subjects = subjects,
+            onDismiss = { substitutingSlot = null },
+            onConfirmOnlyThisDay = { replacement ->
+                viewModel.substituteSlotOnlyThisDay(item.slot, replacement)
+            },
+            onConfirmThisDayOnward = { replacement ->
+                viewModel.substituteSlotThisDayOnward(item.slot, replacement)
             }
         )
     }
@@ -1172,40 +998,33 @@ fun TodayScreen(
         val extraId = pendingItem.extraSlotId ?: -pendingItem.slot.id
         val subName = pendingItem.subject?.name ?: "Extra Class"
         val loggedStatusLabel = when (pendingItem.currentLog?.status) {
-            "attended" -> "PRESENT"
-            "bunked" -> "BUNKED"
-            "cancelled_by_faculty" -> "CANCELLED"
-            "college_off" -> "COLLEGE OFF"
-            else -> "RECORDED"
+            "attended" -> "Present"
+            "bunked" -> "Bunked"
+            "cancelled_by_faculty" -> "Cancelled"
+            "college_off" -> "College Off"
+            else -> "Recorded"
         }
 
         AlertDialog(
             onDismissRequest = { extraSlotPendingDelete = null },
-            containerColor = colors.surfaceVariant,
-            shape = RoundedCornerShape(18.dp),
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(22.dp),
             title = {
                 Text(
-                    text = "Remove Extra Class Slot",
+                    text = "Remove Extra Class",
                     color = colors.textPrimary,
-                    fontSize = 16.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "$subName (${pendingItem.slot.startTime} - ${pendingItem.slot.endTime}) already has an attendance log marked as $loggedStatusLabel.",
+                        text = "$subName (${pendingItem.slot.startTime}–${pendingItem.slot.endTime}) is marked $loggedStatusLabel.",
                         color = colors.textSecondary,
                         fontSize = 12.5.sp
                     )
-                    Text(
-                        text = "Choose how you want to handle the recorded attendance:",
-                        color = colors.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
 
-                    // Option 1: Delete Slot & Attendance
                     Button(
                         onClick = {
                             viewModel.deleteDateSpecificExtraSlot(extraSlotId = extraId, deleteAttendanceLog = true)
@@ -1215,17 +1034,15 @@ fun TodayScreen(
                             .fillMaxWidth()
                             .testTag("delete_extra_slot_and_attendance_btn"),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.dangerRed.copy(alpha = 0.18f),
+                            containerColor = colors.dangerRed.copy(alpha = 0.14f),
                             contentColor = colors.dangerRed
                         ),
-                        border = BorderStroke(1.dp, colors.dangerRed.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Delete Slot & Attendance", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Delete Slot & Attendance", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    // Option 2: Remove Slot Only (Keep Attendance)
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             viewModel.deleteDateSpecificExtraSlot(extraSlotId = extraId, deleteAttendanceLog = false)
                             extraSlotPendingDelete = null
@@ -1233,11 +1050,13 @@ fun TodayScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("delete_extra_slot_keep_attendance_btn"),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primaryAccent),
-                        border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(10.dp)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.surfaceVariant,
+                            contentColor = colors.textPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Remove Slot Only (Keep Attendance)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Remove Slot Only (Keep Attendance)", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -1253,102 +1072,69 @@ fun TodayScreen(
 
 @Composable
 private fun OrphanExtraLogCard(
-    log: com.example.data.local.entity.AttendanceLogEntity,
+    log: AttendanceLogEntity,
     subject: SubjectEntity?,
     onUndoOrDelete: () -> Unit
 ) {
     val colors = CaliperTheme.colors
     val (statusLabel, statusColor) = when (log.status) {
-        "attended" -> (if (log.isProxy) "PROXY PRESENT" else "PRESENT") to colors.safeGreen
-        "bunked" -> "BUNKED" to colors.dangerRed
-        "cancelled_by_faculty" -> "CANCELLED" to colors.warnAmber
-        "college_off" -> "COLLEGE OFF" to colors.offSlate
-        else -> log.status.uppercase() to colors.primaryAccent
+        "attended" -> (if (log.isProxy) "Proxy" else "Present") to colors.safeGreen
+        "bunked" -> "Bunked" to colors.dangerRed
+        "cancelled_by_faculty" -> "Cancelled" to colors.warnAmber
+        "college_off" -> "Off" to colors.offSlate
+        else -> log.status to colors.primaryAccent
     }
 
-    GlassCard(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.border, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("orphan_extra_log_${log.id}"),
-        innerPadding = 10.dp,
-        borderColors = listOf(statusColor.copy(alpha = 0.5f), Color.Transparent)
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.16f))
-                            .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
-                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = "EXTRA CLASS",
-                            color = colors.primaryAccent,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(statusColor.copy(alpha = 0.16f))
-                            .border(0.5.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
-                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = statusLabel,
-                            color = statusColor,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(5.dp))
-
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
-                    text = subject?.name ?: "Subject #${log.subjectId}",
-                    color = colors.textPrimary,
-                    fontSize = 13.5.sp,
+                    text = "Extra Class",
+                    color = colors.primaryAccent,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = buildString {
-                        append(subject?.code?.ifBlank { "Extra" } ?: "Extra")
-                        if (!log.notes.isNullOrBlank()) {
-                            append(" • ${log.notes}")
-                        } else {
-                            append(" • Recorded Extra Session")
-                        }
-                    },
-                    color = colors.textSecondary,
-                    fontSize = 10.5.sp
+                    text = "• $statusLabel",
+                    color = statusColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
-
-            OutlinedButton(
-                onClick = onUndoOrDelete,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.dangerRed),
-                border = BorderStroke(0.75.dp, colors.dangerRed.copy(alpha = 0.55f)),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier
-                    .height(30.dp)
-                    .testTag("undo_orphan_extra_${log.id}")
-            ) {
-                Icon(Icons.Default.Undo, contentDescription = "Undo Extra Log", modifier = Modifier.size(13.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Undo", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subject?.name ?: "Subject #${log.subjectId}",
+                color = colors.textPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (!log.notes.isNullOrBlank()) {
+                Text(
+                    text = log.notes,
+                    color = colors.textSecondary,
+                    fontSize = 11.sp
+                )
             }
+        }
+
+        TextButton(
+            onClick = onUndoOrDelete,
+            modifier = Modifier.testTag("undo_orphan_extra_${log.id}")
+        ) {
+            Text("Undo", color = colors.dangerRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1361,785 +1147,54 @@ fun CustomActivityCard(
     val context = LocalContext.current
     val colors = CaliperTheme.colors
     val timeRangeText = if (activity.endTime.isNotBlank()) {
-        "${activity.startTime} — ${activity.endTime}"
+        "${activity.startTime} – ${activity.endTime}"
     } else {
         activity.startTime
     }
 
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.surfaceVariant.copy(alpha = 0.90f))
-            .border(
-                0.5.dp,
-                Brush.verticalGradient(listOf(colors.border, Color.Transparent)),
-                RoundedCornerShape(16.dp)
-            )
-            .padding(12.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.border, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.16f))
-                            .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text("1-DAY ACTIVITY", color = colors.primaryAccent, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-
-                    if (activity.countsTowardsAttendance) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.safeGreen.copy(alpha = 0.16f))
-                                .border(0.5.dp, colors.safeGreen.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text("COUNTS FOR ATTENDANCE", color = colors.safeGreen, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = timeRangeText,
-                        color = colors.textSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = activity.title,
-                    color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                if (activity.location.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Place,
-                            contentDescription = null,
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = activity.location,
-                            color = colors.textSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-
-            IconButton(
-                onClick = {
-                    CaliperSoundManager.playThud()
-                    CaliperHapticManager.tick(context)
-                    onDelete()
-                },
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(colors.dangerRed.copy(alpha = 0.14f))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = "Discard Activity",
-                    tint = colors.dangerRed,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SlotCard(
-    item: SlotDisplayItem,
-    testRecord: TestRecordEntity?,
-    selectedDate: String,
-    onEditClick: (() -> Unit)? = null,
-    onDeleteSlot: (() -> Unit)? = null,
-    onRescheduleClick: (() -> Unit)? = null,
-    onRevertReschedule: (() -> Unit)? = null,
-    onEnterMarksClick: ((TestRecordEntity) -> Unit)? = null,
-    onStatusChange: (status: String, isProxy: Boolean, notes: String?) -> Unit,
-    onSaveTest: (testName: String, marksObtained: Double?, maxMarks: Double) -> Unit,
-    onDeleteTest: (testId: Long) -> Unit
-) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val colors = CaliperTheme.colors
-    val currentLog = item.currentLog
-    val currentStatus = currentLog?.status
-    val isProxy = currentLog?.isProxy ?: false
-    val isExtraClass = item.slot.roomNo.contains("Extra", ignoreCase = true) || item.isDateSpecificExtra
-
-    var isTestExpanded by remember { mutableStateOf(false) }
-    var testNameInput by remember(testRecord) { mutableStateOf(testRecord?.testName ?: "Class Test") }
-    var marksObtainedInput by remember(testRecord) { mutableStateOf(testRecord?.marksObtained?.toString() ?: "") }
-    var maxMarksInput by remember(testRecord) { mutableStateOf(testRecord?.maxMarks?.toString() ?: "20") }
-
-    val borderColor = when {
-        item.isOngoing -> colors.primaryAccent
-        item.isRescheduled -> colors.warnAmber.copy(alpha = 0.7f)
-        isExtraClass -> colors.primaryAccent.copy(alpha = 0.5f)
-        currentStatus == "attended" -> colors.safeGreen.copy(alpha = 0.6f)
-        currentStatus == "bunked" -> colors.dangerRed.copy(alpha = 0.6f)
-        currentStatus == "cancelled_by_faculty" -> colors.warnAmber.copy(alpha = 0.6f)
-        currentStatus == "college_off" -> colors.offSlate.copy(alpha = 0.6f)
-        else -> colors.border
-    }
-
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        borderColors = listOf(borderColor, Color.Transparent),
-        borderWidth = if (item.isOngoing || item.isRescheduled) 1.5.dp else 0.75.dp,
-        innerPadding = 11.dp
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${item.slot.startTime} - ${item.slot.endTime}",
-                    color = if (item.isOngoing) colors.primaryAccent else if (item.isRescheduled) colors.warnAmber else colors.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(colors.surface)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(item.slot.roomNo, color = colors.textSecondary, fontSize = 11.sp)
-                }
-
-                if (item.isRescheduled) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.warnAmber.copy(alpha = 0.18f))
-                            .border(0.5.dp, colors.warnAmber, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = "SHIFTED (${item.originalTime})",
-                            color = colors.warnAmber,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (onRevertReschedule != null) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Revert",
-                            color = colors.primaryAccent,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { onRevertReschedule() }
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
-                    }
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isExtraClass) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.18f))
-                            .border(0.5.dp, colors.primaryAccent, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text("EXTRA", color = colors.primaryAccent, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                if (item.isOngoing) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.18f))
-                            .border(0.5.dp, colors.primaryAccent, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text("LIVE", color = colors.primaryAccent, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                item.subject?.type?.let { TypeBadge(it) }
-
-                if (onRescheduleClick != null) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    IconButton(onClick = onRescheduleClick, modifier = Modifier.size(22.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Schedule,
-                            contentDescription = "Shift Time",
-                            tint = if (item.isRescheduled) colors.warnAmber else colors.textSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-
-                if (onEditClick != null) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    IconButton(onClick = onEditClick, modifier = Modifier.size(22.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit Slot",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-                if (onDeleteSlot != null) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    IconButton(
-                        onClick = onDeleteSlot,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .testTag("delete_slot_${item.slot.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Delete Slot",
-                            tint = colors.dangerRed.copy(alpha = 0.85f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Text(
-            text = item.subject?.name ?: "Unknown Subject",
-            color = colors.textPrimary,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${item.subject?.code} • ${item.subject?.facultyName}",
-                color = colors.textSecondary,
-                fontSize = 11.5.sp
+                text = buildString {
+                    append(timeRangeText)
+                    if (activity.location.isNotBlank()) append(" • ${activity.location}")
+                },
+                color = colors.primaryAccent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
             )
-            item.subject?.strictness?.let { StrictnessBadge(it) }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = activity.title,
+                color = colors.textPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
 
-        if (testRecord != null) {
-            Spacer(modifier = Modifier.height(6.dp))
-            if (testRecord.marksObtained == null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.warnAmber.copy(alpha = 0.14f))
-                        .border(0.5.dp, colors.warnAmber.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Assignment, contentDescription = null, tint = colors.warnAmber, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column {
-                            Text(
-                                text = "${testRecord.testName} (Max: ${testRecord.maxMarks})",
-                                color = colors.textPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Pending Evaluation",
-                                color = colors.warnAmber,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (onEnterMarksClick != null) {
-                            Button(
-                                onClick = { onEnterMarksClick(testRecord) },
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.warnAmber),
-                                shape = RoundedCornerShape(6.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.height(24.dp)
-                            ) {
-                                Text("Enter Marks", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        IconButton(onClick = { onDeleteTest(testRecord.id) }, modifier = Modifier.size(20.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Delete Test", tint = colors.warnAmber, modifier = Modifier.size(14.dp))
-                        }
-                    }
-                }
-            } else {
-                val pct = if (testRecord.maxMarks > 0) ((testRecord.marksObtained ?: 0.0) / testRecord.maxMarks) * 100 else 0.0
-                val testColor = if (pct >= 75.0) colors.safeGreen else if (pct >= 50.0) colors.warnAmber else colors.dangerRed
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(testColor.copy(alpha = 0.14f))
-                        .border(0.5.dp, testColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AssignmentTurnedIn, contentDescription = null, tint = testColor, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "${testRecord.testName}: ${testRecord.marksObtained}/${testRecord.maxMarks} (${String.format("%.1f", pct)}%)",
-                            color = testColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (onEnterMarksClick != null) {
-                            Text(
-                                text = "Edit",
-                                color = testColor,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .clickable { onEnterMarksClick(testRecord) }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        IconButton(onClick = { onDeleteTest(testRecord.id) }, modifier = Modifier.size(20.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Delete Test", tint = testColor, modifier = Modifier.size(14.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // 4-State Quick Action Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        IconButton(
+            onClick = {
+                CaliperSoundManager.playThud()
+                CaliperHapticManager.tick(context)
+                onDelete()
+            },
+            modifier = Modifier.size(34.dp)
         ) {
-            val isAttended = (currentStatus == "attended")
-            Button(
-                onClick = {
-                    CaliperSoundManager.playSuccess()
-                    CaliperHapticManager.successClick(context)
-                    onStatusChange("attended", isProxy, currentLog?.notes)
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isAttended) colors.safeGreen else colors.safeGreen.copy(alpha = 0.14f)
-                ),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, if (isAttended) colors.safeGreen else colors.safeGreen.copy(alpha = 0.35f)),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Present", color = if (isAttended) Color.Black else colors.safeGreen, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-            }
-
-            val isBunked = (currentStatus == "bunked")
-            Button(
-                onClick = {
-                    CaliperSoundManager.playThud()
-                    CaliperHapticManager.bunkDoubleTap(context)
-                    onStatusChange("bunked", false, currentLog?.notes)
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isBunked) colors.dangerRed else colors.dangerRed.copy(alpha = 0.14f)
-                ),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, if (isBunked) colors.dangerRed else colors.dangerRed.copy(alpha = 0.35f)),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Bunked", color = if (isBunked) Color.White else colors.dangerRed, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-            }
-
-            val isCancelled = (currentStatus == "cancelled_by_faculty")
-            Button(
-                onClick = {
-                    CaliperSoundManager.playPip()
-                    CaliperHapticManager.tick(context)
-                    onStatusChange("cancelled_by_faculty", false, "Faculty absent")
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isCancelled) colors.warnAmber else colors.warnAmber.copy(alpha = 0.14f)
-                ),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, if (isCancelled) colors.warnAmber else colors.warnAmber.copy(alpha = 0.35f)),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Cancelled", color = if (isCancelled) Color.Black else colors.warnAmber, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-            }
-
-            val isOff = (currentStatus == "college_off")
-            Button(
-                onClick = {
-                    CaliperSoundManager.playSnap(view)
-                    CaliperHapticManager.tick(context)
-                    onStatusChange("college_off", false, "College closure")
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isOff) colors.offSlate else colors.surface
-                ),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, if (isOff) colors.offSlate else colors.border),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Off", color = if (isOff) Color.White else colors.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        // Class Test Toggle Action Bar
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (isTestExpanded) colors.primaryAccent.copy(alpha = 0.14f) else colors.surface)
-                .clickable {
-                    CaliperSoundManager.playSnap(view)
-                    isTestExpanded = !isTestExpanded
-                }
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.EditNote,
-                    contentDescription = null,
-                    tint = if (isTestExpanded) colors.primaryAccent else colors.textSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (testRecord != null) "Update Class Test Score" else "Mark as Class Test",
-                    color = if (isTestExpanded) colors.primaryAccent else colors.textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
             Icon(
-                imageVector = if (isTestExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                contentDescription = null,
-                tint = if (isTestExpanded) colors.primaryAccent else colors.textSecondary,
-                modifier = Modifier.size(16.dp)
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "Discard Activity",
+                tint = colors.dangerRed.copy(alpha = 0.85f),
+                modifier = Modifier.size(18.dp)
             )
-        }
-
-        if (isTestExpanded) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.surface)
-                    .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                    .padding(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = marksObtainedInput,
-                        onValueChange = { marksObtainedInput = it },
-                        label = { Text("Marks (blank = Pending)", fontSize = 10.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    OutlinedTextField(
-                        value = maxMarksInput,
-                        onValueChange = { maxMarksInput = it },
-                        label = { Text("Max Marks", fontSize = 10.sp) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Button(
-                        onClick = {
-                            val obt = marksObtainedInput.toDoubleOrNull()
-                            val max = maxMarksInput.toDoubleOrNull() ?: 20.0
-                            onSaveTest(testNameInput.ifBlank { "Class Test" }, obt, max)
-                            isTestExpanded = false
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primaryAccent,
-                            contentColor = colors.onPrimaryAccent
-                        ),
-                        shape = RoundedCornerShape(6.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = if (marksObtainedInput.isBlank()) "Log (Pending Result)" else "Save Test Score",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        if (currentStatus == "attended") {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.primaryAccent.copy(alpha = 0.10f))
-                    .clickable {
-                        onStatusChange("attended", !isProxy, currentLog.notes)
-                    }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (isProxy) Icons.Default.Shield else Icons.Default.ShieldMoon,
-                        contentDescription = "Proxy Safeguard",
-                        tint = if (isProxy) colors.primaryAccent else colors.textSecondary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isProxy) "Proxy Active (Tracked internally)" else "Mark as Proxy Presence",
-                        fontSize = 10.5.sp,
-                        color = if (isProxy) colors.primaryAccent else colors.textSecondary
-                    )
-                }
-
-                Checkbox(
-                    checked = isProxy,
-                    onCheckedChange = { checked -> onStatusChange("attended", checked, currentLog.notes) },
-                    colors = CheckboxDefaults.colors(checkedColor = colors.primaryAccent)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun MarkedSlotCard(
-    item: SlotDisplayItem,
-    testRecord: TestRecordEntity?,
-    selectedDate: String,
-    onEditClick: (() -> Unit)? = null,
-    onDeleteSlot: (() -> Unit)? = null,
-    onRescheduleClick: (() -> Unit)? = null,
-    onRevertReschedule: (() -> Unit)? = null,
-    onEnterMarksClick: ((TestRecordEntity) -> Unit)? = null,
-    onUndo: () -> Unit,
-    onStatusChange: (status: String, isProxy: Boolean, notes: String?) -> Unit,
-    onSaveTest: (testName: String, marksObtained: Double?, maxMarks: Double) -> Unit,
-    onDeleteTest: (testId: Long) -> Unit
-) {
-    val colors = CaliperTheme.colors
-    val status = item.currentLog?.status ?: "attended"
-    val isProxy = item.currentLog?.isProxy ?: false
-    val isExtraClass = item.slot.roomNo.contains("Extra", ignoreCase = true) || item.isDateSpecificExtra
-
-    val (badgeText, badgeColor) = when (status) {
-        "attended" -> (if (isProxy) "PROXY PRESENT" else "PRESENT") to colors.safeGreen
-        "bunked" -> "BUNKED" to colors.dangerRed
-        "cancelled_by_faculty" -> "FACULTY CANCELLED" to colors.warnAmber
-        "college_off" -> "COLLEGE OFF" to colors.offSlate
-        else -> "MARKED" to colors.primaryAccent
-    }
-
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        borderColors = listOf(badgeColor.copy(alpha = 0.45f), Color.Transparent)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isExtraClass) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.primaryAccent.copy(alpha = 0.18f))
-                                .border(0.5.dp, colors.primaryAccent, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text("EXTRA", color = colors.primaryAccent, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(badgeColor.copy(alpha = 0.18f))
-                            .border(0.5.dp, badgeColor, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(badgeText, color = badgeColor, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "${item.slot.startTime} - ${item.slot.endTime}",
-                        color = if (item.isRescheduled) colors.warnAmber else colors.textSecondary,
-                        fontSize = 11.sp
-                    )
-
-                    if (item.isRescheduled) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(colors.warnAmber.copy(alpha = 0.18f))
-                                .border(0.5.dp, colors.warnAmber, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        ) {
-                            Text("SHIFTED (${item.originalTime})", color = colors.warnAmber, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = item.subject?.name ?: "Subject",
-                    color = colors.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "${item.subject?.code} • ${item.slot.roomNo}",
-                    color = colors.textSecondary,
-                    fontSize = 11.sp
-                )
-
-                if (testRecord != null) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    if (testRecord.marksObtained == null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Test: Pending Evaluation", color = colors.warnAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            if (onEnterMarksClick != null) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Enter Marks",
-                                    color = colors.primaryAccent,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable { onEnterMarksClick(testRecord) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = "Test: ${testRecord.marksObtained}/${testRecord.maxMarks}",
-                            color = colors.primaryAccent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onRescheduleClick != null) {
-                    IconButton(onClick = onRescheduleClick, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            Icons.Default.Schedule,
-                            contentDescription = "Shift Time",
-                            tint = if (item.isRescheduled) colors.warnAmber else colors.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                if (onEditClick != null) {
-                    IconButton(onClick = onEditClick, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Slot", tint = colors.textSecondary, modifier = Modifier.size(15.dp))
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                if (onDeleteSlot != null) {
-                    IconButton(
-                        onClick = onDeleteSlot,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .testTag("delete_marked_slot_${item.slot.id}")
-                    ) {
-                        Icon(
-                            Icons.Default.DeleteOutline,
-                            contentDescription = "Delete Slot",
-                            tint = colors.dangerRed.copy(alpha = 0.85f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
-                OutlinedButton(
-                    onClick = onUndo,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.warnAmber),
-                    border = BorderStroke(1.dp, colors.warnAmber.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Icon(Icons.Default.Undo, contentDescription = "Undo", tint = colors.warnAmber, modifier = Modifier.size(13.dp))
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text("Undo", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
         }
     }
 }
@@ -2158,19 +1213,20 @@ fun SingleDayRescheduleDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceVariant,
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Column {
-                Text("Reschedule / Shift Time", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text("Today Only ($date) • ${item.subject?.name ?: "Slot"}", color = colors.textSecondary, fontSize = 12.sp)
+                Text("Shift Time", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("$date Only • ${item.subject?.name ?: "Lecture"}", color = colors.textSecondary, fontSize = 12.sp)
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "This time shift will apply to $date only. Your master recurring weekly timetable will not be changed.",
+                    text = "Applies only to $date. Your weekly timetable stays unchanged.",
                     color = colors.textSecondary,
-                    fontSize = 11.5.sp
+                    fontSize = 12.sp
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2179,16 +1235,14 @@ fun SingleDayRescheduleDialog(
                     OutlinedTextField(
                         value = startTime,
                         onValueChange = { startTime = it },
-                        label = { Text("Start Time") },
-                        placeholder = { Text("09:00") },
+                        label = { Text("Start") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = endTime,
                         onValueChange = { endTime = it },
-                        label = { Text("End Time") },
-                        placeholder = { Text("10:00") },
+                        label = { Text("End") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -2196,7 +1250,7 @@ fun SingleDayRescheduleDialog(
                 OutlinedTextField(
                     value = roomNo,
                     onValueChange = { roomNo = it },
-                    label = { Text("Room / Location (Optional)") },
+                    label = { Text("Room / Location") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2210,9 +1264,10 @@ fun SingleDayRescheduleDialog(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.primaryAccent,
                     contentColor = colors.onPrimaryAccent
-                )
+                ),
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Apply (Today Only)", fontWeight = FontWeight.Bold)
+                Text("Apply", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -2236,10 +1291,11 @@ fun EnterMarksDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceVariant,
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Column {
-                Text("Enter Test Marks", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("Enter Test Marks", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text("${testRecord.testName} • $subjectName", color = colors.textSecondary, fontSize = 12.sp)
             }
         },
@@ -2257,7 +1313,7 @@ fun EnterMarksDialog(
                         marksInput = it
                         errorMsg = null
                     },
-                    label = { Text("Marks Scored (leave blank for Pending)") },
+                    label = { Text("Marks Scored (blank = Pending)") },
                     placeholder = { Text("e.g. 18.5") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -2277,7 +1333,7 @@ fun EnterMarksDialog(
                     } else {
                         val parsed = marksInput.toDoubleOrNull()
                         if (parsed == null || parsed < 0.0 || parsed > testRecord.maxMarks) {
-                            errorMsg = "Please enter a valid score between 0 and ${testRecord.maxMarks}"
+                            errorMsg = "Enter a valid score between 0 and ${testRecord.maxMarks}"
                             return@Button
                         }
                         onSaveMarks(parsed)
@@ -2286,9 +1342,10 @@ fun EnterMarksDialog(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.primaryAccent,
                     contentColor = colors.onPrimaryAccent
-                )
+                ),
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Save Marks", fontWeight = FontWeight.Bold)
+                Text("Save", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -2305,10 +1362,11 @@ fun AddExtraEventDialog(
     selectedDate: String,
     onDismiss: () -> Unit,
     onConfirmExtraClass: (subjectId: Long, startTime: String, endTime: String, roomNo: String, tag: String) -> Unit,
-    onConfirmCustomActivity: (title: String, startTime: String, endTime: String, location: String, countAttendance: Boolean) -> Unit
+    onConfirmCustomActivity: (title: String, startTime: String, endTime: String, location: String, countAttendance: Boolean) -> Unit,
+    onConfirmExam: ((date: String, subjectName: String, startTime: String, endTime: String, room: String, examType: String) -> Unit)? = null
 ) {
     val colors = CaliperTheme.colors
-    var selectedPath by remember { mutableIntStateOf(0) }
+    var selectedPath by remember { mutableIntStateOf(0) } // 0=Extra Class, 1=Exam, 2=Activity
 
     var selectedSubjectId by remember { mutableLongStateOf(subjects.firstOrNull()?.id ?: 1L) }
     var slotStartTime by remember { mutableStateOf("09:00") }
@@ -2316,33 +1374,34 @@ fun AddExtraEventDialog(
     var slotRoomNo by remember { mutableStateOf("Room 301") }
     var selectedTag by remember { mutableStateOf("Extra Class") }
 
-    val quickTimePresets = listOf(
-        "08:00" to "09:00",
-        "09:00" to "10:00",
-        "10:00" to "11:00",
-        "11:30" to "12:30",
-        "13:30" to "14:30",
-        "14:30" to "15:30",
-        "15:30" to "16:30"
-    )
+    // Exam fields
+    var examDate by remember { mutableStateOf(selectedDate) }
+    var examSubjectName by remember { mutableStateOf(subjects.firstOrNull()?.name ?: "") }
+    var examStartTime by remember { mutableStateOf("09:30") }
+    var examEndTime by remember { mutableStateOf("12:30") }
+    var examRoom by remember { mutableStateOf("Exam Hall A") }
+    var examType by remember { mutableStateOf("End-Sem") }
 
-    val tagPresets = listOf("Extra Class", "Theory", "Lab", "Tutorial", "Doubt Session")
-
+    // Activity fields
     var activityTitle by remember { mutableStateOf("") }
     var activityStartTime by remember { mutableStateOf("02:00 PM") }
-    var activityEndTime by remember { mutableStateOf("04:30 PM") }
+    var activityEndTime by remember { mutableStateOf("04:00 PM") }
     var activityLocation by remember { mutableStateOf("") }
     var countTowardsAttendance by remember { mutableStateOf(false) }
 
+    val quickTimePresets = listOf("08:00" to "09:00", "09:00" to "10:00", "10:00" to "11:00", "11:30" to "12:30", "14:00" to "15:00")
+    val tagPresets = listOf("Extra Class", "Theory", "Lab", "Tutorial")
+    val examTypes = listOf("End-Sem", "Mid-Sem", "Practical", "Viva")
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceVariant,
-        shape = RoundedCornerShape(18.dp),
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Text(
-                text = "Schedule Event for $selectedDate",
+                text = "Schedule for $selectedDate",
                 fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
+                fontSize = 17.sp,
                 color = colors.textPrimary
             )
         },
@@ -2350,273 +1409,324 @@ fun AddExtraEventDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // 3-way Clean Segmented Selector (Extra Class | Exam | Activity)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.surface)
-                        .padding(2.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceVariant)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (selectedPath == 0) colors.primaryAccent else Color.Transparent)
-                            .clickable { selectedPath = 0 }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Extra Class",
-                            color = if (selectedPath == 0) colors.onPrimaryAccent else colors.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    val tabs = if (onConfirmExam != null) {
+                        listOf("Extra Class", "Exam", "Activity")
+                    } else {
+                        listOf("Extra Class", "Activity")
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (selectedPath == 1) colors.primaryAccent else Color.Transparent)
-                            .clickable { selectedPath = 1 }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "1-Day Activity",
-                            color = if (selectedPath == 1) colors.onPrimaryAccent else colors.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    tabs.forEachIndexed { idx, label ->
+                        val isSelected = selectedPath == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (isSelected) colors.primaryAccent else Color.Transparent)
+                                .clickable { selectedPath = idx }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSelected) colors.onPrimaryAccent else colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                val isExamTab = (onConfirmExam != null && selectedPath == 1)
+                val isActivityTab = (onConfirmExam != null && selectedPath == 2) || (onConfirmExam == null && selectedPath == 1)
 
-                if (selectedPath == 0) {
-                    Text("Select Subject:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
+                when {
+                    selectedPath == 0 -> {
+                        if (subjects.isEmpty()) {
+                            Text("No subjects added yet.", fontSize = 12.sp, color = colors.dangerRed)
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceVariant)
+                                    .padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                subjects.forEach { sub ->
+                                    val isSelected = (selectedSubjectId == sub.id)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSelected) colors.primaryAccent.copy(alpha = 0.14f) else Color.Transparent)
+                                            .clickable { selectedSubjectId = sub.id }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = { selectedSubjectId = sub.id },
+                                            colors = RadioButtonDefaults.colors(selectedColor = colors.primaryAccent)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Column {
+                                            Text(
+                                                text = "${sub.code} — ${sub.name}",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSelected) colors.primaryAccent else colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(text = sub.facultyName, fontSize = 10.sp, color = colors.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
-                    if (subjects.isEmpty()) {
-                        Text("No subjects registered yet. Add subjects first.", fontSize = 12.sp, color = colors.dangerRed)
-                    } else {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.surface)
-                                .padding(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            subjects.forEach { sub ->
-                                val isSelected = (selectedSubjectId == sub.id)
-                                Row(
+                            quickTimePresets.forEach { (start, end) ->
+                                val active = slotStartTime == start && slotEndTime == end
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (isSelected) colors.primaryAccent.copy(alpha = 0.15f) else Color.Transparent)
-                                        .border(
-                                            0.5.dp,
-                                            if (isSelected) colors.primaryAccent else Color.Transparent,
-                                            RoundedCornerShape(6.dp)
-                                        )
-                                        .clickable { selectedSubjectId = sub.id }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) colors.primaryAccent.copy(alpha = 0.16f) else colors.surfaceVariant)
+                                        .clickable {
+                                            slotStartTime = start
+                                            slotEndTime = end
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
                                 ) {
-                                    RadioButton(
-                                        selected = isSelected,
-                                        onClick = { selectedSubjectId = sub.id },
-                                        colors = RadioButtonDefaults.colors(selectedColor = colors.primaryAccent)
+                                    Text(
+                                        text = "$start–$end",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) colors.primaryAccent else colors.textSecondary
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Column {
-                                        Text(
-                                            text = "${sub.code} — ${sub.name}",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) colors.primaryAccent else colors.textPrimary
-                                        )
-                                        Text(
-                                            text = sub.facultyName,
-                                            fontSize = 10.sp,
-                                            color = colors.textSecondary
-                                        )
-                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = slotStartTime,
+                                onValueChange = { slotStartTime = it },
+                                label = { Text("Start") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = slotEndTime,
+                                onValueChange = { slotEndTime = it },
+                                label = { Text("End") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = slotRoomNo,
+                            onValueChange = { slotRoomNo = it },
+                            label = { Text("Room / Hall") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            tagPresets.forEach { tag ->
+                                val active = selectedTag == tag
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) colors.primaryAccent.copy(alpha = 0.16f) else colors.surfaceVariant)
+                                        .clickable { selectedTag = tag }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) colors.primaryAccent else colors.textSecondary
+                                    )
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text("Lecture Time:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        quickTimePresets.forEach { (start, end) ->
-                            val isPresetSelected = (slotStartTime == start && slotEndTime == end)
-                            Box(
+                    isExamTab -> {
+                        OutlinedTextField(
+                            value = examDate,
+                            onValueChange = { examDate = it },
+                            label = { Text("Exam Date (YYYY-MM-DD)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = examSubjectName,
+                            onValueChange = { examSubjectName = it },
+                            label = { Text("Subject / Paper Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (subjects.isNotEmpty()) {
+                            Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isPresetSelected) colors.primaryAccent.copy(alpha = 0.22f) else colors.surface)
-                                    .border(0.5.dp, if (isPresetSelected) colors.primaryAccent else colors.border, RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        slotStartTime = start
-                                        slotEndTime = end
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                subjects.forEach { sub ->
+                                    val active = examSubjectName.equals(sub.name, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (active) colors.primaryAccent.copy(alpha = 0.16f) else colors.surfaceVariant)
+                                            .clickable { examSubjectName = sub.name }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = sub.code.ifBlank { sub.name },
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (active) colors.primaryAccent else colors.textSecondary
+                                        )
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "$start - $end",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (isPresetSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isPresetSelected) colors.primaryAccent else colors.textPrimary
-                                )
+                                }
                             }
                         }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = slotStartTime,
-                            onValueChange = { slotStartTime = it },
-                            label = { Text("Start Time") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = slotEndTime,
-                            onValueChange = { slotEndTime = it },
-                            label = { Text("End Time") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = slotRoomNo,
-                        onValueChange = { slotRoomNo = it },
-                        label = { Text("Room / Hall (e.g., Room 301, LT-4)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Type Tag:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        tagPresets.forEach { tag ->
-                            val isTagSelected = (selectedTag == tag)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isTagSelected) colors.primaryAccent.copy(alpha = 0.22f) else colors.surface)
-                                    .border(0.5.dp, if (isTagSelected) colors.primaryAccent else colors.border, RoundedCornerShape(6.dp))
-                                    .clickable { selectedTag = tag }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = tag,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (isTagSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isTagSelected) colors.primaryAccent else colors.textPrimary
-                                )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            examTypes.forEach { type ->
+                                val active = examType == type
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) colors.primaryAccent else colors.surfaceVariant)
+                                        .clickable { examType = type }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = type,
+                                        color = if (active) colors.onPrimaryAccent else colors.textPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = activityTitle,
-                        onValueChange = { activityTitle = it },
-                        label = { Text("Activity Title (e.g., Seminar, Sports, Training)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = examStartTime,
+                                onValueChange = { examStartTime = it },
+                                label = { Text("Start") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = examEndTime,
+                                onValueChange = { examEndTime = it },
+                                label = { Text("End") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         OutlinedTextField(
-                            value = activityStartTime,
-                            onValueChange = { activityStartTime = it },
-                            label = { Text("Start Time") },
+                            value = examRoom,
+                            onValueChange = { examRoom = it },
+                            label = { Text("Exam Hall / Room") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        OutlinedTextField(
-                            value = activityEndTime,
-                            onValueChange = { activityEndTime = it },
-                            label = { Text("End Time") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = activityLocation,
-                        onValueChange = { activityLocation = it },
-                        label = { Text("Location (e.g., Main Auditorium, Lab 3)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.surface)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    isActivityTab -> {
+                        OutlinedTextField(
+                            value = activityTitle,
+                            onValueChange = { activityTitle = it },
+                            label = { Text("Activity Title (e.g., Seminar, Workshop)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = activityStartTime,
+                                onValueChange = { activityStartTime = it },
+                                label = { Text("Start") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = activityEndTime,
+                                onValueChange = { activityEndTime = it },
+                                label = { Text("End") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = activityLocation,
+                            onValueChange = { activityLocation = it },
+                            label = { Text("Location") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surfaceVariant)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "Count towards overall attendance?",
+                                text = "Count towards attendance",
                                 color = colors.textPrimary,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
-                            Text(
-                                text = "Flags this event as valid academic attendance credit",
-                                color = colors.textSecondary,
-                                fontSize = 10.sp
+                            Switch(
+                                checked = countTowardsAttendance,
+                                onCheckedChange = { countTowardsAttendance = it }
                             )
                         }
-                        Switch(
-                            checked = countTowardsAttendance,
-                            onCheckedChange = { countTowardsAttendance = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
-                                checkedTrackColor = colors.safeGreen,
-                                uncheckedThumbColor = colors.textSecondary,
-                                uncheckedTrackColor = colors.surfaceVariant
-                            )
-                        )
                     }
                 }
             }
@@ -2624,23 +1734,18 @@ fun AddExtraEventDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (selectedPath == 0) {
-                        onConfirmExtraClass(
-                            selectedSubjectId,
-                            slotStartTime,
-                            slotEndTime,
-                            slotRoomNo,
-                            selectedTag
-                        )
-                    } else {
-                        if (activityTitle.isNotBlank()) {
-                            onConfirmCustomActivity(
-                                activityTitle,
-                                activityStartTime,
-                                activityEndTime,
-                                activityLocation,
-                                countTowardsAttendance
-                            )
+                    val isExamTab = (onConfirmExam != null && selectedPath == 1)
+                    when {
+                        selectedPath == 0 -> onConfirmExtraClass(selectedSubjectId, slotStartTime, slotEndTime, slotRoomNo, selectedTag)
+                        isExamTab -> {
+                            if (examSubjectName.isNotBlank() && examDate.isNotBlank()) {
+                                onConfirmExam?.invoke(examDate, examSubjectName, examStartTime, examEndTime, examRoom, examType)
+                            }
+                        }
+                        else -> {
+                            if (activityTitle.isNotBlank()) {
+                                onConfirmCustomActivity(activityTitle, activityStartTime, activityEndTime, activityLocation, countTowardsAttendance)
+                            }
                         }
                     }
                 },
@@ -2648,6 +1753,7 @@ fun AddExtraEventDialog(
                     containerColor = colors.primaryAccent,
                     contentColor = colors.onPrimaryAccent
                 ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("add_to_schedule_btn")
             ) {
                 Text("Add to Schedule", fontWeight = FontWeight.Bold)
@@ -2674,16 +1780,16 @@ fun SemesterDatesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceVariant,
-        title = { Text("Semester Timeline Boundary", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text("Semester Timeline", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Configure start and end dates of current semester. Slots will be suspended outside these bounds.",
+                    text = "Regular weekly lectures are active between these dates.",
                     fontSize = 12.sp,
                     color = colors.textSecondary
                 )
-                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = startDateInput,
                     onValueChange = { startDateInput = it },
@@ -2691,7 +1797,6 @@ fun SemesterDatesDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = endDateInput,
                     onValueChange = { endDateInput = it },
@@ -2707,9 +1812,10 @@ fun SemesterDatesDialog(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.primaryAccent,
                     contentColor = colors.onPrimaryAccent
-                )
+                ),
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Save Timeline", fontWeight = FontWeight.Bold)
+                Text("Save", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

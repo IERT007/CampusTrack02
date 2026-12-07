@@ -25,9 +25,10 @@ import com.example.data.local.entity.*
         CustomActivityEntity::class,
         ExtraSlotEntity::class,
         RescheduleOverrideEntity::class,
-        TodoTaskEntity::class
+        TodoTaskEntity::class,
+        ExamEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -47,6 +48,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun extraSlotDao(): ExtraSlotDao
     abstract fun rescheduleOverrideDao(): RescheduleOverrideDao
     abstract fun todoDao(): TodoDao
+    abstract fun examDao(): ExamDao
     fun scheduleDao(): ScheduleDao = extraSlotDao()
 
     companion object {
@@ -127,6 +129,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit non-destructive migration from v8 -> v9:
+         * - Adds effective-date bounds (`effectiveFromDate`, `effectiveUntilDate`) to `timetable_slots`
+         *   for non-retroactive "This Day Onward" substitutions.
+         * - Creates `exams` table for Semester Exam Mode.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `timetable_slots` ADD COLUMN `effectiveFromDate` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `timetable_slots` ADD COLUMN `effectiveUntilDate` TEXT DEFAULT NULL")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `exams` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `subjectName` TEXT NOT NULL,
+                        `startTime` TEXT NOT NULL,
+                        `endTime` TEXT NOT NULL,
+                        `room` TEXT NOT NULL,
+                        `examType` TEXT NOT NULL,
+                        `semesterId` INTEGER NOT NULL DEFAULT 1
+                    )
+                """.trimIndent())
+            }
+        }
+
         private val seedDefaultSemesterCallback = object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -144,7 +171,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "campustrack_iert.db"
                 )
-                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .addCallback(seedDefaultSemesterCallback)
                     .build()
                 INSTANCE = instance

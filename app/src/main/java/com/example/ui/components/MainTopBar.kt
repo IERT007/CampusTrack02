@@ -32,6 +32,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.DailyDayStatusEntity
+import com.example.data.local.entity.ExamEntity
 import com.example.data.local.entity.ExtraSlotEntity
 import com.example.data.local.entity.HolidayRangeEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
@@ -67,7 +68,8 @@ fun resolveNextUpcomingSlot(
     holidays: List<HolidayRangeEntity>,
     dayStatuses: List<DailyDayStatusEntity>,
     semesterStartDate: String,
-    semesterEndDate: String
+    semesterEndDate: String,
+    exams: List<ExamEntity> = emptyList()
 ): String {
     val subjectRegularSlots = regularSlots.filter { it.subjectId == subjectId }
     val subjectExtraSlots = extraSlots.filter { it.subjectId == subjectId }
@@ -94,12 +96,13 @@ fun resolveNextUpcomingSlot(
         val dayStatus = dayStatuses.find { it.date == dateStr }
         val isOffDay = dayStatus?.leaveCategory in listOf("college_holiday", "strike")
         val isOutsideSemester = (dateStr < semesterStartDate || dateStr > semesterEndDate)
+        val isExamDay = exams.any { it.date == dateStr }
 
         val list = mutableListOf<CandidateSlot>()
 
-        // Regular weekly slots (only on active working days inside semester)
-        if (!isSunday && !isHoliday && !isOffDay && !isOutsideSemester) {
-            subjectRegularSlots.filter { it.dayOfWeek == dow }.forEach { slot ->
+        // Regular weekly slots (only on active working days inside semester, non-exam days, within slot effective dates)
+        if (!isSunday && !isHoliday && !isOffDay && !isOutsideSemester && !isExamDay) {
+            subjectRegularSlots.filter { it.dayOfWeek == dow && it.isEffectiveOn(dateStr) }.forEach { slot ->
                 val override = overrides.find { it.slotId == slot.id && it.date == dateStr }
                 val effectiveStart = override?.newStartTime ?: slot.startTime
                 val effectiveRoom = override?.newRoomNo ?: slot.roomNo
@@ -165,6 +168,7 @@ fun MainTopBar(
     val dayStatuses by viewModel.dayStatuses.collectAsState()
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
+    val exams by viewModel.exams.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
 
     var selectedSubjectForTelemetry by remember { mutableStateOf<SubjectEntity?>(null) }
@@ -225,7 +229,7 @@ fun MainTopBar(
                         .weight(1f)
                         .height(42.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(colors.surfaceVariant.copy(alpha = 0.85f))
+                        .background(if (colors.isDark) colors.surface else colors.surface)
                         .border(0.5.dp, colors.border, RoundedCornerShape(24.dp))
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.CenterStart
@@ -432,6 +436,7 @@ fun MainTopBar(
             dayStatuses = dayStatuses,
             semesterStartDate = semesterStartDate,
             semesterEndDate = semesterEndDate,
+            exams = exams,
             onDismiss = { selectedSubjectForTelemetry = null }
         )
     }
@@ -448,6 +453,7 @@ fun SubjectTelemetryDialog(
     dayStatuses: List<DailyDayStatusEntity> = emptyList(),
     semesterStartDate: String = "2026-07-15",
     semesterEndDate: String = "2026-12-15",
+    exams: List<ExamEntity> = emptyList(),
     onDismiss: () -> Unit
 ) {
     val colors = CaliperTheme.colors
@@ -462,7 +468,8 @@ fun SubjectTelemetryDialog(
         holidays = holidays,
         dayStatuses = dayStatuses,
         semesterStartDate = semesterStartDate,
-        semesterEndDate = semesterEndDate
+        semesterEndDate = semesterEndDate,
+        exams = exams
     )
 
     val attended = stats?.attended ?: 0

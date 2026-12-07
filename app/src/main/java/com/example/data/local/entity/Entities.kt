@@ -27,10 +27,18 @@ data class TimetableSlotEntity(
     val endTime: String, // "09:00"
     val roomNo: String, // "LT-4", "Workshop A", "CAD Lab"
     val subjectId: Long,
-    val semesterId: Long = 1L
+    val semesterId: Long = 1L,
+    val effectiveFromDate: String? = null, // "YYYY-MM-DD" inclusive lower bound (null = always active from start)
+    val effectiveUntilDate: String? = null // "YYYY-MM-DD" inclusive upper bound (null = active indefinitely)
 ) {
     val slotId: Long get() = id
     val subjectName: String get() = "Lecture"
+
+    fun isEffectiveOn(dateStr: String): Boolean {
+        val afterStart = effectiveFromDate.isNullOrBlank() || dateStr >= effectiveFromDate
+        val beforeEnd = effectiveUntilDate.isNullOrBlank() || dateStr <= effectiveUntilDate
+        return afterStart && beforeEnd
+    }
 }
 
 @Entity(tableName = "attendance_logs")
