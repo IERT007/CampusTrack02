@@ -40,6 +40,7 @@ class CampusRepository(
     val allHabits: Flow<List<HabitEntity>> = db.habitDao().getAllHabits()
     val allHabitLogs: Flow<List<HabitLogEntity>> = db.habitLogDao().getAllHabitLogs()
     val allTimeLogs: Flow<List<TimeLogEntity>> = db.timeLogDao().getAllTimeLogs()
+    val allTimeBlocks: Flow<List<TimeBlockEntity>> = db.timeBlockDao().getAllTimeBlocks()
 
     // --- Multi-Semester Profile Operations ---
     suspend fun ensureDefaultSemesterExists() = withContext(Dispatchers.IO) {
@@ -574,6 +575,22 @@ class CampusRepository(
         triggerSilentAutoBackup()
     }
 
+    suspend fun addTimeBlock(block: TimeBlockEntity): Long = withContext(Dispatchers.IO) {
+        val id = db.timeBlockDao().insertTimeBlock(block)
+        triggerSilentAutoBackup()
+        id
+    }
+
+    suspend fun updateTimeBlock(block: TimeBlockEntity) = withContext(Dispatchers.IO) {
+        db.timeBlockDao().updateTimeBlock(block)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun deleteTimeBlock(blockId: Long) = withContext(Dispatchers.IO) {
+        db.timeBlockDao().deleteTimeBlockById(blockId)
+        triggerSilentAutoBackup()
+    }
+
     // --- Semester Exam Mode CRUD ---
     suspend fun addExam(exam: ExamEntity): Long = withContext(Dispatchers.IO) {
         val id = db.examDao().insertExam(exam)
@@ -729,6 +746,7 @@ class CampusRepository(
         db.habitLogDao().deleteAllHabitLogs()
         db.habitDao().deleteAllHabits()
         db.timeLogDao().deleteAllTimeLogs()
+        db.timeBlockDao().deleteAllTimeBlocks()
         if (!preserveSemesters) {
             db.semesterDao().deleteAllSemesters()
         }
@@ -782,7 +800,7 @@ class CampusRepository(
     suspend fun exportToJson(): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "Caliper")
-        root.put("version", 6)
+        root.put("version", 7)
         root.put("timestamp", System.currentTimeMillis())
 
         // 0. Semesters
@@ -956,6 +974,7 @@ class CampusRepository(
             obj.put("category", todo.category)
             obj.put("scheduledDate", todo.scheduledDate ?: JSONObject.NULL)
             obj.put("completedAt", todo.completedAt ?: JSONObject.NULL)
+            obj.put("hasExplicitTime", todo.hasExplicitTime)
             todoArray.put(obj)
         }
         root.put("todo_tasks", todoArray)
@@ -1040,6 +1059,8 @@ class CampusRepository(
             obj.put("anchorDate", h.anchorDate)
             obj.put("createdAt", h.createdAt)
             obj.put("isArchived", h.isArchived)
+            obj.put("subjectId", h.subjectId ?: JSONObject.NULL)
+            obj.put("reminderTimeMinutes", h.reminderTimeMinutes ?: JSONObject.NULL)
             habitsArray.put(obj)
         }
         root.put("habits", habitsArray)
@@ -1058,7 +1079,7 @@ class CampusRepository(
         }
         root.put("habitLogs", habitLogsArray)
 
-        // 16. Daily 24-Hour Time Logs
+        // 16. Daily 24-Hour Time Logs (legacy v2.2.0)
         val timeLogsList = db.timeLogDao().getAllTimeLogsDirect()
         val timeLogsArray = JSONArray()
         for (tl in timeLogsList) {
@@ -1072,6 +1093,22 @@ class CampusRepository(
             timeLogsArray.put(obj)
         }
         root.put("timeLogs", timeLogsArray)
+
+        // 17. Chronological Hourly Time Blocks (v2.2.1)
+        val timeBlocksList = db.timeBlockDao().getAllTimeBlocksDirect()
+        val timeBlocksArray = JSONArray()
+        for (tb in timeBlocksList) {
+            val obj = JSONObject()
+            obj.put("id", tb.id)
+            obj.put("date", tb.date)
+            obj.put("startMinute", tb.startMinute)
+            obj.put("endMinute", tb.endMinute)
+            obj.put("title", tb.title)
+            obj.put("bucket", tb.bucket)
+            obj.put("createdAt", tb.createdAt)
+            timeBlocksArray.put(obj)
+        }
+        root.put("timeBlocks", timeBlocksArray)
 
         root.toString(2)
     }
@@ -1303,7 +1340,8 @@ class CampusRepository(
                             semesterId = obj.optLong("semesterId", 1L),
                             category = obj.optString("category", "GENERAL").ifBlank { "GENERAL" },
                             scheduledDate = if (obj.isNull("scheduledDate")) null else obj.optString("scheduledDate").ifBlank { null },
-                            completedAt = if (obj.isNull("completedAt")) null else obj.optLong("completedAt")
+                            completedAt = if (obj.isNull("completedAt")) null else obj.optLong("completedAt"),
+                            hasExplicitTime = obj.optBoolean("hasExplicitTime", false)
                         )
                     )
                 }
@@ -1413,7 +1451,9 @@ class CampusRepository(
                             isAlternateDay = obj.optBoolean("isAlternateDay", false),
                             anchorDate = obj.optString("anchorDate", fallbackDate).ifBlank { fallbackDate },
                             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                            isArchived = obj.optBoolean("isArchived", false)
+                            isArchived = obj.optBoolean("isArchived", false),
+                            subjectId = if (obj.isNull("subjectId")) null else obj.optLong("subjectId"),
+                            reminderTimeMinutes = if (obj.isNull("reminderTimeMinutes")) null else obj.optInt("reminderTimeMinutes")
                         )
                     )
                 }
@@ -1467,6 +1507,34 @@ class CampusRepository(
                     )
                 }
                 if (list.isNotEmpty()) db.timeLogDao().insertTimeLogs(list)
+            }
+
+            // 17. Chronological Hourly Time Blocks (backward-compatible: missing in v2.0.1–v2.2.0 defaults to empty)
+            val timeBlocksKey = when {
+                root.has("timeBlocks") -> "timeBlocks"
+                root.has("time_blocks") -> "time_blocks"
+                else -> null
+            }
+            if (timeBlocksKey != null) {
+                val array = root.getJSONArray(timeBlocksKey)
+                val list = mutableListOf<TimeBlockEntity>()
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val sMin = obj.optInt("startMinute", 0).coerceIn(0, 1439)
+                    val eMin = obj.optInt("endMinute", (sMin + 30).coerceAtMost(1440)).coerceIn(sMin + 1, 1440)
+                    list.add(
+                        TimeBlockEntity(
+                            id = obj.optLong("id", 0L),
+                            date = obj.getString("date"),
+                            startMinute = sMin,
+                            endMinute = eMin,
+                            title = obj.optString("title", "Focus Block").ifBlank { "Focus Block" },
+                            bucket = obj.optString("bucket", "SELF_STUDY"),
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) db.timeBlockDao().insertTimeBlocks(list)
             }
 
             triggerSilentAutoBackup(enqueueCloudSync = triggerCloudSync)

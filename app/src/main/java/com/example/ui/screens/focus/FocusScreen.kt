@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.HabitEntity
+import com.example.data.local.entity.TodoTaskEntity
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CaliperTheme
 
@@ -33,7 +34,7 @@ enum class FocusSubTab(val title: String, val testTag: String) {
 }
 
 /**
- * FocusScreen — CALIPER v2.2.0 Productivity & Habit Engine
+ * FocusScreen — CALIPER v2.2.1 Productivity, Habit & Hourly Time-Block Engine
  * Clean ColorOS segmented pill switcher: Habits | To-Do | Time Log
  */
 @Composable
@@ -55,10 +56,11 @@ fun FocusScreen(
     val slots by viewModel.slots.collectAsState()
     val extraSlots by viewModel.extraSlots.collectAsState()
     val overrides by viewModel.rescheduleOverrides.collectAsState()
-    val timeLogs by viewModel.timeLogs.collectAsState()
+    val timeBlocks by viewModel.timeBlocks.collectAsState()
 
     var showUnifiedAddSheet by remember { mutableStateOf(false) }
     var editingHabit by remember { mutableStateOf<HabitEntity?>(null) }
+    var editingTodo by remember { mutableStateOf<TodoTaskEntity?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
         // Top Focus Header Row + Segmented Pill Switcher
@@ -84,7 +86,7 @@ fun FocusScreen(
                         text = when (activeSubTab) {
                             FocusSubTab.HABITS -> "Recurring routines & daily streaks"
                             FocusSubTab.TODO -> "Tasks, deadlines & history"
-                            FocusSubTab.TIME_LOG -> "24-hour productive balance audit"
+                            FocusSubTab.TIME_LOG -> "Chronological hourly time-block log"
                         },
                         color = colors.textSecondary,
                         fontSize = 11.5.sp
@@ -100,6 +102,7 @@ fun FocusScreen(
                                 CaliperSoundManager.playSnap(view)
                                 CaliperHapticManager.tick(context)
                                 editingHabit = null
+                                editingTodo = null
                                 showUnifiedAddSheet = true
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -171,6 +174,7 @@ fun FocusScreen(
                     FocusHabitsSubTab(
                         habits = habits,
                         habitLogs = habitLogs,
+                        subjects = subjects,
                         onToggleHabit = { habitId, date, completed, isBonus ->
                             viewModel.toggleHabitDone(habitId, date, completed, isBonus)
                         },
@@ -179,6 +183,7 @@ fun FocusScreen(
                         },
                         onEditHabit = { habit ->
                             editingHabit = habit
+                            editingTodo = null
                             showUnifiedAddSheet = true
                         },
                         onDeleteHabit = { id ->
@@ -186,6 +191,7 @@ fun FocusScreen(
                         },
                         onOpenAddSheet = {
                             editingHabit = null
+                            editingTodo = null
                             showUnifiedAddSheet = true
                         }
                     )
@@ -197,11 +203,17 @@ fun FocusScreen(
                         onToggleTask = { id, completed ->
                             viewModel.toggleTodoTaskCompleted(id, completed)
                         },
+                        onEditTask = { task ->
+                            editingTodo = task
+                            editingHabit = null
+                            showUnifiedAddSheet = true
+                        },
                         onDeleteTask = { id ->
                             viewModel.deleteTodoTask(id)
                         },
                         onOpenAddSheet = {
                             editingHabit = null
+                            editingTodo = null
                             showUnifiedAddSheet = true
                         }
                     )
@@ -212,9 +224,13 @@ fun FocusScreen(
                         regularSlots = slots,
                         extraSlots = extraSlots,
                         overrides = overrides,
-                        timeLogs = timeLogs,
-                        onAdjustTime = { date, bucket, delta ->
-                            viewModel.adjustTimeLog(date, bucket, delta)
+                        subjects = subjects,
+                        timeBlocks = timeBlocks,
+                        onSaveTimeBlock = { date, startMin, endMin, title, bucket, existingId ->
+                            viewModel.saveTimeBlock(date, startMin, endMin, title, bucket, existingId)
+                        },
+                        onDeleteTimeBlock = { id ->
+                            viewModel.deleteTimeBlock(id)
                         }
                     )
                 }
@@ -224,29 +240,36 @@ fun FocusScreen(
 
     if (showUnifiedAddSheet) {
         UnifiedFocusAddSheet(
+            subjects = subjects,
             editingHabit = editingHabit,
+            editingTodo = editingTodo,
             defaultRepeatOn = (activeSubTab == FocusSubTab.HABITS),
             onDismiss = {
                 showUnifiedAddSheet = false
                 editingHabit = null
+                editingTodo = null
             },
-            onSaveHabit = { title, category, daysCsv, isAlt, anchor, existingId ->
+            onSaveHabit = { title, category, daysCsv, isAlt, anchor, existingId, subjectId, reminderMins ->
                 viewModel.saveHabit(
                     title = title,
                     category = category,
                     daysOfWeekCsv = daysCsv,
                     isAlternateDay = isAlt,
                     anchorDate = anchor,
-                    existingId = existingId
+                    existingId = existingId,
+                    subjectId = subjectId,
+                    reminderTimeMinutes = reminderMins
                 )
             },
-            onSaveTodo = { title, category, dueMillis, scheduledDate ->
+            onSaveTodo = { title, category, subjectId, dueMillis, scheduledDate, hasExplicitTime, existingId ->
                 viewModel.addTodoTask(
                     title = title,
-                    subjectId = null,
+                    subjectId = subjectId,
                     dueDateTimeMillis = dueMillis,
                     category = category,
-                    scheduledDate = scheduledDate
+                    scheduledDate = scheduledDate,
+                    hasExplicitTime = hasExplicitTime,
+                    existingId = existingId
                 )
             }
         )

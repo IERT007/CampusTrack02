@@ -60,6 +60,7 @@ import java.time.temporal.ChronoUnit
 fun AuditScreen(
     viewModel: MainViewModel,
     onNavigateToDate: (String) -> Unit,
+    onOpenFocusTodo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -86,7 +87,6 @@ fun AuditScreen(
     var showHolidayDialog by remember { mutableStateOf(false) }
     var showCancelledClassesSheet by remember { mutableStateOf(false) }
     var showCollegeOffSheet by remember { mutableStateOf(false) }
-    var showTodoBottomSheet by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var enteringMarksRecord by remember { mutableStateOf<com.example.data.local.entity.TestRecordEntity?>(null) }
 
@@ -144,8 +144,9 @@ fun AuditScreen(
         }
     }
 
-    // Compute Smart To-Do Progress (Bar 2)
+    // Compute Live To-Do Progress & Active Count (Bar 2)
     val completedTasksCount = remember(todoTasks) { todoTasks.count { it.isCompleted } }
+    val activeTasksCount = remember(todoTasks) { todoTasks.count { !it.isCompleted } }
     val totalTasksCount = todoTasks.size
     val todoProgress = remember(completedTasksCount, totalTasksCount) {
         if (totalTasksCount > 0) (completedTasksCount.toFloat() / totalTasksCount.toFloat()).coerceIn(0f, 1f) else 0f
@@ -308,17 +309,17 @@ fun AuditScreen(
                             .testTag("semester_progress_pill")
                     )
 
-                    // Bar 2: To-Do Progress Capsule (Opens To-Do Bottom Sheet)
+                    // Bar 2: To-Do Progress Capsule (Navigates directly to Focus -> To-Do with live active count)
                     VerticalFillPillBar(
                         progress = todoProgress,
-                        valueText = if (totalTasksCount > 0) "$completedTasksCount/$totalTasksCount" else "0/0",
+                        valueText = "$activeTasksCount Active",
                         label = "To-Do",
                         icon = Icons.Default.Checklist,
                         fillColor = colors.safeGreen,
                         onClick = {
                             CaliperSoundManager.playSnap(view)
                             CaliperHapticManager.tick(context)
-                            showTodoBottomSheet = true
+                            onOpenFocusTodo()
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -1069,24 +1070,6 @@ fun AuditScreen(
             onSaveMarks = { marks ->
                 viewModel.updateTestRecordMarks(record.id, marks)
                 enteringMarksRecord = null
-            }
-        )
-    }
-
-    // Smart Auto-Prioritized To-Do Bottom Sheet (Triggered by Vertical To-Do Fill-Pill Bar 2)
-    if (showTodoBottomSheet) {
-        TodoBottomSheet(
-            tasks = todoTasks,
-            subjects = subjects,
-            onDismiss = { showTodoBottomSheet = false },
-            onAddTask = { title, subjectId, dueMillis ->
-                viewModel.addTodoTask(title, subjectId, dueMillis)
-            },
-            onToggleTask = { id, completed ->
-                viewModel.toggleTodoTaskCompleted(id, completed)
-            },
-            onDeleteTask = { id ->
-                viewModel.deleteTodoTask(id)
             }
         )
     }

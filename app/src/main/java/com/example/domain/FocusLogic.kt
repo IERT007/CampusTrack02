@@ -5,6 +5,8 @@ import com.example.data.local.entity.ExtraSlotEntity
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
+import com.example.data.local.entity.SubjectEntity
+import com.example.data.local.entity.TimeBlockEntity
 import com.example.data.local.entity.TimeLogEntity
 import com.example.data.local.entity.TimetableSlotEntity
 import java.time.DayOfWeek
@@ -12,6 +14,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 enum class FocusCategory(val key: String, val label: String) {
     STUDY("STUDY", "Study"),
@@ -67,11 +70,47 @@ data class DailyTimeSummary(
 ) {
     val productiveMinutes: Int get() = collegeMinutes + selfStudyMinutes + skillsMinutes
     val totalLoggedMinutes: Int get() = collegeMinutes + selfStudyMinutes + skillsMinutes + roomMinutes + timepassMinutes
-    val productiveRatioPercent: Int
-        get() {
-            val denom = productiveMinutes + timepassMinutes
-            return if (denom > 0) ((productiveMinutes * 100.0) / denom).toInt() else 100
+    val hasLoggedData: Boolean get() = totalLoggedMinutes > 0
+
+    /**
+     * Returns null when TotalLogged == 0 so UI displays "No Data" / "--%" instead of false "100% Productive".
+     * When TotalLogged > 0: (College + Self-Study + Skills) / TotalLogged * 100.
+     */
+    val productiveRatioPercent: Int?
+        get() = if (totalLoggedMinutes > 0) {
+            ((productiveMinutes * 100.0) / totalLoggedMinutes).toInt().coerceIn(0, 100)
+        } else {
+            null
         }
+}
+
+sealed interface TimelineBlockItem {
+    val startMinute: Int
+    val endMinute: Int
+    val durationMinutes: Int get() = (endMinute - startMinute).coerceAtLeast(0)
+
+    data class AutoCollegeBlock(
+        val key: String,
+        val subjectName: String,
+        val roomNo: String,
+        override val startMinute: Int,
+        override val endMinute: Int,
+        val isEstimatedTime: Boolean = false
+    ) : TimelineBlockItem
+
+    data class ManualTimeBlock(
+        val block: TimeBlockEntity
+    ) : TimelineBlockItem {
+        override val startMinute: Int get() = block.startMinute
+        override val endMinute: Int get() = block.endMinute
+    }
+}
+
+sealed interface TimelineRow {
+    data class BlockRow(val item: TimelineBlockItem) : TimelineRow
+    data class GapRow(val startMinute: Int, val endMinute: Int) : TimelineRow {
+        val gapMinutes: Int get() = (endMinute - startMinute).coerceAtLeast(0)
+    }
 }
 
 object FocusLogic {
@@ -325,6 +364,190 @@ object FocusLogic {
         return runCatching { LocalTime.parse(cleaned) }.getOrNull()
     }
 
+    /**
+     * Resolves Present (`attended`) lecture logs on [dateStr] into chronological AutoCollegeBlock items.
+     */
+    fun buildAutoCollegeBlocksForDate(
+        dateStr: String,
+        logs: List<AttendanceLogEntity>,
+        regularSlots: List<TimetableSlotEntity>,
+        extraSlots: List<ExtraSlotEntity>,
+        overrides: List<RescheduleOverrideEntity>,
+        subjects: List<SubjectEntity>
+    ): List<TimelineBlockItem.AutoCollegeBlock> {
+        val attendedLogs = logs.filter { it.date == dateStr && it.status == "attended" }
+        if (attendedLogs.isEmpty()) return emptyList()
+
+        val result = mutableListOf<TimelineBlockItem.AutoCollegeBlock>()
+        var fallbackCursor = 9 * 60 // 09:00 AM fallback start if unparseable
+
+        for (log in attendedLogs) {
+            val subject = subjects.find { it.id == log.subjectId }
+            val subjectLabel = subject?.name ?: "College Lecture"
+            val slotId = log.slotId
+
+            var room = "Campus"
+            val timePair: Pair<String, String>? = when {
+                slotId != null && slotId > 0L -> {
+                    val ov = overrides.find { it.slotId == slotId && it.date == dateStr }
+                    val slot = regularSlots.find { it.id == slotId }
+                    if (ov != null) {
+                        room = ov.newRoomNo ?: slot?.roomNo ?: "Campus"
+                        ov.newStartTime to ov.newEndTime
+                    } else if (slot != null) {
+                        room = slot.roomNo
+                        slot.startTime to slot.endTime
+                    } else null
+                }
+                slotId != null && slotId < 0L -> {
+                    val extra = extraSlots.find { it.id == -slotId }
+                    extra?.let {
+                        room = it.roomNo
+                        it.startTime to it.endTime
+                    }
+                }
+                else -> null
+            }
+
+            val parsedRange = timePair?.let { (s, e) ->
+                val startT = parseFlexibleTime(s)
+                val endT = parseFlexibleTime(e)
+                if (startT != null && endT != null) {
+                    val sMin = startT.hour * 60 + startT.minute
+                    val eMin = endT.hour * 60 + endT.minute
+                    if (eMin > sMin && (eMin - sMin) in 15..600) sMin to eMin else null
+                } else null
+            }
+
+            if (parsedRange != null) {
+                result.add(
+                    TimelineBlockItem.AutoCollegeBlock(
+                        key = "college_${log.id}_${parsedRange.first}",
+                        subjectName = subjectLabel,
+                        roomNo = room,
+                        startMinute = parsedRange.first,
+                        endMinute = parsedRange.second,
+                        isEstimatedTime = false
+                    )
+                )
+            } else {
+                val startMin = fallbackCursor.coerceAtMost(22 * 60)
+                val endMin = (startMin + 90).coerceAtMost(24 * 60)
+                fallbackCursor = endMin
+                result.add(
+                    TimelineBlockItem.AutoCollegeBlock(
+                        key = "college_${log.id}_est",
+                        subjectName = subjectLabel,
+                        roomNo = room,
+                        startMinute = startMin,
+                        endMinute = endMin,
+                        isEstimatedTime = true
+                    )
+                )
+            }
+        }
+        return result.sortedBy { it.startMinute }
+    }
+
+    /**
+     * Builds the DailyTimeSummary for [dateStr] directly from auto-linked Present lectures + TimeBlockEntity rows.
+     */
+    fun buildDailyTimeSummaryFromBlocks(
+        dateStr: String,
+        logs: List<AttendanceLogEntity>,
+        regularSlots: List<TimetableSlotEntity>,
+        extraSlots: List<ExtraSlotEntity>,
+        overrides: List<RescheduleOverrideEntity>,
+        timeBlocks: List<TimeBlockEntity>
+    ): DailyTimeSummary {
+        val dayBlocks = timeBlocks.filter { it.date == dateStr }
+        fun sumBucket(bucket: TimeLogBucket): Int =
+            dayBlocks.filter { it.bucket == bucket.key }
+                .sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
+
+        return DailyTimeSummary(
+            date = dateStr,
+            collegeMinutes = calculateCollegeMinutesForDate(dateStr, logs, regularSlots, extraSlots, overrides),
+            selfStudyMinutes = sumBucket(TimeLogBucket.SELF_STUDY),
+            skillsMinutes = sumBucket(TimeLogBucket.SKILLS),
+            roomMinutes = sumBucket(TimeLogBucket.ROOM),
+            timepassMinutes = sumBucket(TimeLogBucket.TIMEPASS)
+        )
+    }
+
+    /**
+     * Merges Auto College blocks and Manual TimeBlocks chronologically and inserts
+     * GapRow entries wherever two consecutive blocks have >= 30 minutes of untracked time.
+     */
+    fun buildTimelineRows(
+        dateStr: String,
+        logs: List<AttendanceLogEntity>,
+        regularSlots: List<TimetableSlotEntity>,
+        extraSlots: List<ExtraSlotEntity>,
+        overrides: List<RescheduleOverrideEntity>,
+        subjects: List<SubjectEntity>,
+        timeBlocks: List<TimeBlockEntity>
+    ): List<TimelineRow> {
+        val collegeBlocks = buildAutoCollegeBlocksForDate(
+            dateStr = dateStr,
+            logs = logs,
+            regularSlots = regularSlots,
+            extraSlots = extraSlots,
+            overrides = overrides,
+            subjects = subjects
+        )
+        val manualBlocks = timeBlocks
+            .filter { it.date == dateStr && it.endMinute > it.startMinute }
+            .map { TimelineBlockItem.ManualTimeBlock(it) }
+
+        val merged = (collegeBlocks + manualBlocks).sortedWith(
+            compareBy<TimelineBlockItem> { it.startMinute }.thenBy { it.endMinute }
+        )
+
+        if (merged.isEmpty()) return emptyList()
+
+        val rows = mutableListOf<TimelineRow>()
+        var highWaterEnd = merged.first().endMinute
+
+        merged.forEachIndexed { index, item ->
+            if (index > 0 && item.startMinute - highWaterEnd >= 30) {
+                rows.add(TimelineRow.GapRow(startMinute = highWaterEnd, endMinute = item.startMinute))
+            }
+            rows.add(TimelineRow.BlockRow(item))
+            if (item.endMinute > highWaterEnd) {
+                highWaterEnd = item.endMinute
+            }
+        }
+        return rows
+    }
+
+    fun formatMinuteOfDay(minuteOfDay: Int, use24Hour: Boolean = false): String {
+        val clamped = minuteOfDay.coerceIn(0, 1440)
+        if (clamped == 1440) {
+            return if (use24Hour) "24:00" else "12:00 AM"
+        }
+        val hour24 = clamped / 60
+        val min = clamped % 60
+        return if (use24Hour) {
+            String.format(Locale.ENGLISH, "%02d:%02d", hour24, min)
+        } else {
+            val amPm = if (hour24 < 12) "AM" else "PM"
+            val hour12 = when {
+                hour24 == 0 -> 12
+                hour24 > 12 -> hour24 - 12
+                else -> hour24
+            }
+            String.format(Locale.ENGLISH, "%02d:%02d %s", hour12, min, amPm)
+        }
+    }
+
+    fun quickSuggestionsForBucket(bucket: TimeLogBucket): List<String> = when (bucket) {
+        TimeLogBucket.SELF_STUDY -> listOf("Revision", "Numericals", "Exam Prep", "Notes")
+        TimeLogBucket.SKILLS -> listOf("Coding", "CAD Practice", "Project Work", "Assignment")
+        TimeLogBucket.ROOM -> listOf("Meal / Rest", "Commute", "Laundry / Room", "Nap")
+        TimeLogBucket.TIMEPASS -> listOf("Reels / Phone", "YouTube", "Idle Chat", "Gaming")
+    }
+
     fun buildDailyTimeSummary(
         dateStr: String,
         logs: List<AttendanceLogEntity>,
@@ -360,18 +583,17 @@ object FocusLogic {
 
     fun formatHoursDecimal(totalMinutes: Int): String {
         val hours = totalMinutes.coerceAtLeast(0) / 60.0
-        return String.format("%.1fh", hours)
+        return String.format(Locale.ENGLISH, "%.1fh", hours)
     }
 
     fun buildEncouragementMessage(summary: DailyTimeSummary): String {
-        val selfHours = summary.selfStudyMinutes / 60.0
         val leakMins = summary.timepassMinutes
         val studyMins = summary.selfStudyMinutes
         val targetStudyMins = 240 // 4h daily target
 
         return when {
             summary.totalLoggedMinutes == 0 ->
-                "Log your first focus block to track today's productive balance."
+                "Log your first time block to audit today's productive balance."
             leakMins > studyMins && leakMins >= 45 ->
                 "Leak time exceeded Self-Study today — lock in a 30m revision block."
             studyMins >= targetStudyMins ->
@@ -385,7 +607,7 @@ object FocusLogic {
             summary.collegeMinutes > 0 ->
                 "${formatHoursDecimal(summary.collegeMinutes)} College logged — follow up with a 1h Self-Study block."
             else ->
-                "Steady start — schedule a focused 30m Self-Study block next."
+                "Steady start — log a focused 30m Self-Study block next."
         }
     }
 

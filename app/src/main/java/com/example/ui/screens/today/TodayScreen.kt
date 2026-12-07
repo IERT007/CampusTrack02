@@ -48,7 +48,6 @@ import com.example.ui.dialogs.EditSlotDialog
 import com.example.ui.dialogs.HolidayManagerDialog
 import com.example.ui.dialogs.RetroactiveDatePickerDialog
 import com.example.ui.dialogs.WeeklyTimetableEditorDialog
-import com.example.ui.screens.audit.TodoBottomSheet
 import com.example.ui.screens.focus.FocusSubTab
 import com.example.ui.screens.focus.UnifiedFocusAddSheet
 import com.example.ui.theme.CaliperTheme
@@ -93,7 +92,6 @@ fun TodayScreen(
     var showExtraClassDialog by remember { mutableStateOf(false) }
     var showAddExamDialog by remember { mutableStateOf(false) }
     var showQuickMarkSheet by remember { mutableStateOf(false) }
-    var showTodoBottomSheet by remember { mutableStateOf(false) }
     var showUnifiedFocusAddSheet by remember { mutableStateOf(false) }
     var showWeeklyTimetableDialog by remember { mutableStateOf(false) }
     var showHolidayManagerDialog by remember { mutableStateOf(false) }
@@ -861,44 +859,33 @@ fun TodayScreen(
 
     if (showUnifiedFocusAddSheet) {
         UnifiedFocusAddSheet(
+            subjects = subjects,
             editingHabit = null,
-            defaultRepeatOn = true,
+            editingTodo = null,
+            defaultRepeatOn = false,
             onDismiss = { showUnifiedFocusAddSheet = false },
-            onSaveHabit = { title, category, daysCsv, isAlt, anchor, existingId ->
+            onSaveHabit = { title, category, daysCsv, isAlt, anchor, existingId, subjectId, reminderMins ->
                 viewModel.saveHabit(
                     title = title,
                     category = category,
                     daysOfWeekCsv = daysCsv,
                     isAlternateDay = isAlt,
                     anchorDate = anchor,
-                    existingId = existingId
+                    existingId = existingId,
+                    subjectId = subjectId,
+                    reminderTimeMinutes = reminderMins
                 )
             },
-            onSaveTodo = { title, category, dueMillis, scheduledDate ->
+            onSaveTodo = { title, category, subjectId, dueMillis, scheduledDate, hasExplicitTime, existingId ->
                 viewModel.addTodoTask(
                     title = title,
-                    subjectId = null,
+                    subjectId = subjectId,
                     dueDateTimeMillis = dueMillis,
                     category = category,
-                    scheduledDate = scheduledDate
+                    scheduledDate = scheduledDate,
+                    hasExplicitTime = hasExplicitTime,
+                    existingId = existingId
                 )
-            }
-        )
-    }
-
-    if (showTodoBottomSheet) {
-        TodoBottomSheet(
-            tasks = todoTasks,
-            subjects = subjects,
-            onDismiss = { showTodoBottomSheet = false },
-            onAddTask = { title, subjectId, dueMillis ->
-                viewModel.addTodoTask(title, subjectId, dueMillis)
-            },
-            onToggleTask = { id, completed ->
-                viewModel.toggleTodoTaskCompleted(id, completed)
-            },
-            onDeleteTask = { id ->
-                viewModel.deleteTodoTask(id)
             }
         )
     }

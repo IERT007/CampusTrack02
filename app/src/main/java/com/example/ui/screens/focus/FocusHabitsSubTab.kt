@@ -31,6 +31,7 @@ import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.HabitLogEntity
+import com.example.data.local.entity.SubjectEntity
 import com.example.domain.FocusCategory
 import com.example.domain.FocusLogic
 import com.example.domain.HabitComputedStats
@@ -50,6 +51,7 @@ import java.time.format.DateTimeFormatter
 fun FocusHabitsSubTab(
     habits: List<HabitEntity>,
     habitLogs: List<HabitLogEntity>,
+    subjects: List<SubjectEntity> = emptyList(),
     onToggleHabit: (habitId: Long, date: String, completed: Boolean, isBonus: Boolean) -> Unit,
     onShiftAlternateHabit: (HabitEntity) -> Unit,
     onEditHabit: (HabitEntity) -> Unit,
@@ -236,9 +238,11 @@ fun FocusHabitsSubTab(
 
             items(scheduledToday, key = { it.id }) { habit ->
                 val stats = statsMap[habit.id] ?: return@items
+                val subjectCode = subjects.find { it.id == habit.subjectId }?.code
                 HabitRowCard(
                     habit = habit,
                     stats = stats,
+                    subjectCode = subjectCode,
                     isRestRow = false,
                     onToggle = {
                         onToggleHabit(habit.id, todayStr, !stats.isCompletedToday, false)
@@ -312,9 +316,11 @@ fun FocusHabitsSubTab(
                         ) {
                             restToday.forEach { habit ->
                                 val stats = statsMap[habit.id] ?: return@forEach
+                                val subjectCode = subjects.find { it.id == habit.subjectId }?.code
                                 HabitRowCard(
                                     habit = habit,
                                     stats = stats,
+                                    subjectCode = subjectCode,
                                     isRestRow = true,
                                     onToggle = {
                                         onToggleHabit(habit.id, todayStr, !stats.isCompletedToday, true)
@@ -366,6 +372,7 @@ private fun HabitSummaryStat(
 private fun HabitRowCard(
     habit: HabitEntity,
     stats: HabitComputedStats,
+    subjectCode: String?,
     isRestRow: Boolean,
     onToggle: () -> Unit,
     onShiftOneDay: (() -> Unit)?,
@@ -377,6 +384,9 @@ private fun HabitRowCard(
     val category = remember(habit.category) { FocusCategory.fromKey(habit.category) }
     val recurrence = remember(habit.daysOfWeekCsv, habit.isAlternateDay) {
         FocusLogic.recurrenceLabel(habit)
+    }
+    val reminderLabel = remember(habit.reminderTimeMinutes) {
+        habit.reminderTimeMinutes?.let { FocusLogic.formatMinuteOfDay(it) }
     }
 
     Column(
@@ -438,23 +448,47 @@ private fun HabitRowCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.12f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = category.label,
-                            color = colors.primaryAccent,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    if (subjectCode != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.primaryAccent.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = subjectCode,
+                                color = colors.primaryAccent,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.primaryAccent.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = category.label,
+                                color = colors.primaryAccent,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                     Text(
-                        text = recurrence,
+                        text = buildString {
+                            append(recurrence)
+                            if (reminderLabel != null) {
+                                append(" • ")
+                                append(reminderLabel)
+                            }
+                        },
                         color = colors.textSecondary,
-                        fontSize = 10.5.sp
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (isRestRow && stats.isBonusDoneToday) {
                         Box(

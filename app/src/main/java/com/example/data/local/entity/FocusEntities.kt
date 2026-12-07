@@ -5,8 +5,9 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
- * HabitEntity — Recurring routine tracked in Caliper Focus (v2.2.0).
- * Supports specific days of week (ISO 1..7) OR 1-on/1-off alternate-day cycling via anchorDate.
+ * HabitEntity — Recurring routine tracked in Caliper Focus (v2.2.0 / v2.2.1).
+ * Supports specific days of week (ISO 1..7) OR 1-on/1-off alternate-day cycling via anchorDate,
+ * plus optional Subject link and optional reminder time of day (minutes 0..1439).
  */
 @Entity(tableName = "habits")
 data class HabitEntity(
@@ -18,7 +19,9 @@ data class HabitEntity(
     val isAlternateDay: Boolean = false,
     val anchorDate: String, // "yyyy-MM-dd"
     val createdAt: Long = System.currentTimeMillis(),
-    val isArchived: Boolean = false
+    val isArchived: Boolean = false,
+    val subjectId: Long? = null,
+    val reminderTimeMinutes: Int? = null // 0..1439 or null when unset
 )
 
 /**
@@ -39,8 +42,7 @@ data class HabitLogEntity(
 )
 
 /**
- * TimeLogEntity — Daily 24-hour audit bucket entry.
- * Unique index on (date, bucket) keeps aggregated minutes per bucket clean per day.
+ * TimeLogEntity — Legacy v2.2.0 aggregated bucket table retained for non-destructive migration compatibility.
  */
 @Entity(
     tableName = "time_logs",
@@ -54,4 +56,23 @@ data class TimeLogEntity(
     val durationMinutes: Int = 0,
     val note: String = "",
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * TimeBlockEntity — Chronological Hourly Time-Block Log entry (v2.2.1).
+ * Tracks exact startMinute (0..1439) to endMinute (1..1440), activity title, and category bucket.
+ */
+@Entity(
+    tableName = "time_blocks",
+    indices = [Index(value = ["date"])]
+)
+data class TimeBlockEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val date: String, // "yyyy-MM-dd"
+    val startMinute: Int, // 0..1439 (e.g. 840 = 2:00 PM)
+    val endMinute: Int, // 1..1440 (> startMinute)
+    val title: String,
+    val bucket: String, // "SELF_STUDY", "SKILLS", "ROOM", "TIMEPASS"
+    val createdAt: Long = System.currentTimeMillis()
 )

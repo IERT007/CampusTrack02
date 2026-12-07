@@ -167,6 +167,10 @@ fun MainScaffold(
                                 onNavigateToDate = { dateStr ->
                                     viewModel.setSelectedDate(dateStr)
                                     currentTab = AppTab.TODAY
+                                },
+                                onOpenFocusTodo = {
+                                    activeFocusSubTab = FocusSubTab.TODO
+                                    currentTab = AppTab.FOCUS
                                 }
                             )
                         }

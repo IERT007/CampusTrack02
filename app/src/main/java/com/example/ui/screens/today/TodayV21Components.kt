@@ -58,6 +58,8 @@ private sealed interface TodayFocusRowItem {
     data class HabitItem(
         val habit: HabitEntity,
         val categoryLabel: String,
+        val subjectCode: String?,
+        val reminderTimeLabel: String?,
         val recurrenceLabel: String
     ) : TodayFocusRowItem
 
@@ -145,10 +147,13 @@ fun TodaysFocusTodoCard(
 
         // 2. Pending Habits scheduled for Today
         pendingScheduledHabitsToday.forEach { habit ->
+            val subj = subjects.find { it.id == habit.subjectId }
             result.add(
                 TodayFocusRowItem.HabitItem(
                     habit = habit,
                     categoryLabel = FocusCategory.fromKey(habit.category).label,
+                    subjectCode = subj?.code,
+                    reminderTimeLabel = habit.reminderTimeMinutes?.let { FocusLogic.formatMinuteOfDay(it) },
                     recurrenceLabel = if (habit.isAlternateDay) "Alt" else "Habit"
                 )
             )
@@ -334,7 +339,16 @@ fun TodaysFocusTodoCard(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${item.categoryLabel} • ${FocusLogic.recurrenceLabel(item.habit)}",
+                                            text = buildString {
+                                                if (item.subjectCode != null) append("${item.subjectCode} • ")
+                                                append(item.categoryLabel)
+                                                append(" • ")
+                                                append(FocusLogic.recurrenceLabel(item.habit))
+                                                if (item.reminderTimeLabel != null) {
+                                                    append(" • ")
+                                                    append(item.reminderTimeLabel)
+                                                }
+                                            },
                                             color = colors.textSecondary,
                                             fontSize = 10.5.sp,
                                             maxLines = 1,
@@ -565,13 +579,26 @@ fun DailyTimePulseBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (summary.totalLoggedMinutes > 0) {
+            val ratio = summary.productiveRatioPercent
+            if (ratio != null) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "${summary.productiveRatioPercent}% Prod",
-                    color = if (summary.productiveRatioPercent >= 65) colors.safeGreen else colors.warnAmber,
+                    text = "$ratio% Prod",
+                    color = when {
+                        ratio >= 65 -> colors.safeGreen
+                        ratio >= 40 -> colors.warnAmber
+                        else -> colors.dangerRed
+                    },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
+                )
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "--%",
+                    color = colors.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }

@@ -1,5 +1,10 @@
 package com.example.ui.screens.focus
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,10 +13,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,30 +27,42 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.HabitEntity
+import com.example.data.local.entity.SubjectEntity
+import com.example.data.local.entity.TodoTaskEntity
 import com.example.domain.FocusCategory
 import com.example.domain.FocusLogic
 import com.example.ui.theme.CaliperTheme
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
- * Alarm-Style Unified Add/Edit Modal Bottom Sheet (v2.2.0).
- * - Typing title triggers local auto-category detection (STUDY, COLLEGE, ROOM, HEALTH, GENERAL).
- * - Single-row alarm-style day selector (M T W T F S S + Alt) & slim Repeat switch.
- * - Routes to HabitEntity when Repeat/Alt is ON, or one-time TodoTaskEntity when Repeat is OFF.
+ * Single Unified Add/Edit Bottom Sheet for To-Dos and Habits (v2.2.1).
+ * Used across Today, Focus -> To-Do, and Focus -> Habits:
+ * 1. Title input with local auto-category keyword detection.
+ * 2. Always-visible Date Picker pill + Optional Time Picker pill (with clear action).
+ * 3. Category chips + optional Subject Tag chips (None + active semester subject codes).
+ * 4. Progressive-disclosure Repeat switch:
+ *    - OFF -> hides weekday pills, saves one-time To-Do for exact Date + optional Time + Subject.
+ *    - ON  -> reveals alarm-style M T W T F S S + Alt pills, saves Habit with Date as anchorDate.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UnifiedFocusAddSheet(
+    subjects: List<SubjectEntity> = emptyList(),
     editingHabit: HabitEntity? = null,
-    defaultRepeatOn: Boolean = true,
+    editingTodo: TodoTaskEntity? = null,
+    defaultRepeatOn: Boolean = false,
     onDismiss: () -> Unit,
     onSaveHabit: (
         title: String,
@@ -54,13 +70,18 @@ fun UnifiedFocusAddSheet(
         daysOfWeekCsv: String,
         isAlternateDay: Boolean,
         anchorDate: String,
-        existingId: Long
+        existingId: Long,
+        subjectId: Long?,
+        reminderTimeMinutes: Int?
     ) -> Unit,
     onSaveTodo: (
         title: String,
         category: String,
+        subjectId: Long?,
         dueDateTimeMillis: Long,
-        scheduledDate: String
+        scheduledDate: String,
+        hasExplicitTime: Boolean,
+        existingId: Long
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -68,33 +89,77 @@ fun UnifiedFocusAddSheet(
     val colors = CaliperTheme.colors
     val today = remember { LocalDate.now() }
     val isoFormatter = remember { DateTimeFormatter.ISO_LOCAL_DATE }
+    val displayDateFormatter = remember { DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH) }
 
-    var title by remember(editingHabit) { mutableStateOf(editingHabit?.title ?: "") }
-    var manualCategoryOverride by remember(editingHabit) {
-        mutableStateOf(editingHabit != null)
-    }
-    var selectedCategory by remember(editingHabit) {
-        mutableStateOf(
-            if (editingHabit != null) FocusCategory.fromKey(editingHabit.category)
-            else FocusCategory.GENERAL
-        )
+    val initialDate: LocalDate = remember(editingHabit, editingTodo, today) {
+        when {
+            editingHabit != null -> runCatching { LocalDate.parse(editingHabit.anchorDate, isoFormatter) }.getOrElse { today }
+            editingTodo != null -> {
+                editingTodo.scheduledDate?.let { runCatching { LocalDate.parse(it, isoFormatter) }.getOrNull() }
+                    ?: Instant.ofEpochMilli(editingTodo.dueDateTimeMillis)
+                        .atZone(ZoneId.systemDefault())
+                        .toLocalDate()
+            }
+            else -> today
+        }
     }
 
-    var selectedDays by remember(editingHabit, defaultRepeatOn) {
+    val initialTimeMinutes: Int? = remember(editingHabit, editingTodo) {
+        when {
+            editingHabit != null -> editingHabit.reminderTimeMinutes
+            editingTodo != null && editingTodo.hasExplicitTime -> {
+                val lt = Instant.ofEpochMilli(editingTodo.dueDateTimeMillis)
+                    .atZone(ZoneId.systemDefault())
+                    .toLocalTime()
+                lt.hour * 60 + lt.minute
+            }
+            else -> null
+        }
+    }
+
+    var title by remember(editingHabit, editingTodo) {
+        mutableStateOf(editingHabit?.title ?: editingTodo?.title ?: "")
+    }
+    var manualCategoryOverride by remember(editingHabit, editingTodo) {
+        mutableStateOf(editingHabit != null || editingTodo != null)
+    }
+    var selectedCategory by remember(editingHabit, editingTodo) {
         mutableStateOf(
             when {
-                editingHabit != null -> FocusLogic.parseDaysOfWeek(editingHabit.daysOfWeekCsv)
-                defaultRepeatOn -> setOf(1, 2, 3, 4, 5, 6, 7)
-                else -> setOf(today.dayOfWeek.value)
+                editingHabit != null -> FocusCategory.fromKey(editingHabit.category)
+                editingTodo != null -> FocusCategory.fromKey(editingTodo.category)
+                else -> FocusCategory.GENERAL
+            }
+        )
+    }
+    var selectedSubjectId by remember(editingHabit, editingTodo) {
+        mutableStateOf<Long?>(editingHabit?.subjectId ?: editingTodo?.subjectId)
+    }
+
+    var selectedDate by remember(editingHabit, editingTodo) { mutableStateOf(initialDate) }
+    var selectedTimeMinutes by remember(editingHabit, editingTodo) { mutableStateOf(initialTimeMinutes) }
+
+    var isRepeatEnabled by remember(editingHabit, editingTodo, defaultRepeatOn) {
+        mutableStateOf(
+            when {
+                editingHabit != null -> true
+                editingTodo != null -> false
+                else -> defaultRepeatOn
             }
         )
     }
     var isAlternateDay by remember(editingHabit) {
         mutableStateOf(editingHabit?.isAlternateDay ?: false)
     }
-    var isRepeatEnabled by remember(editingHabit, defaultRepeatOn) {
-        mutableStateOf(if (editingHabit != null) true else defaultRepeatOn)
+    var selectedDays by remember(editingHabit) {
+        mutableStateOf(
+            if (editingHabit != null) FocusLogic.parseDaysOfWeek(editingHabit.daysOfWeekCsv)
+            else setOf(1, 2, 3, 4, 5, 6, 7)
+        )
     }
+
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
 
     // Auto-detect category as user types unless manually overridden
     LaunchedEffect(title, manualCategoryOverride) {
@@ -104,53 +169,36 @@ fun UnifiedFocusAddSheet(
     }
 
     val effectiveRepeat = isRepeatEnabled || isAlternateDay
+    val isEditingExisting = editingHabit != null || editingTodo != null
+
     val dayPills = remember {
-        listOf(
-            1 to "M",
-            2 to "T",
-            3 to "W",
-            4 to "T",
-            5 to "F",
-            6 to "S",
-            7 to "S"
-        )
+        listOf(1 to "M", 2 to "T", 3 to "W", 4 to "T", 5 to "F", 6 to "S", 7 to "S")
     }
 
-    val schedulePreviewText = remember(effectiveRepeat, isAlternateDay, selectedDays, today) {
+    val schedulePreviewText = remember(effectiveRepeat, isAlternateDay, selectedDays, selectedDate, selectedTimeMinutes, today) {
+        val dateText = when {
+            selectedDate.isEqual(today) -> "Today"
+            selectedDate.isEqual(today.plusDays(1)) -> "Tomorrow"
+            else -> selectedDate.format(displayDateFormatter)
+        }
+        val timeSuffix = selectedTimeMinutes?.let { " at ${FocusLogic.formatMinuteOfDay(it)}" } ?: ""
+
         when {
-            isAlternateDay -> "Repeats every 2nd day (1-on / 1-off) starting today"
+            isAlternateDay -> "Every 2nd day (1-on / 1-off) from $dateText$timeSuffix"
             effectiveRepeat -> {
                 val sorted = selectedDays.sorted()
                 when {
                     sorted.isEmpty() -> "Select at least one day to repeat"
-                    sorted.size == 7 -> "Repeats daily (Mon–Sun)"
-                    sorted == listOf(1, 2, 3, 4, 5) -> "Repeats weekdays (Mon–Fri)"
-                    sorted == listOf(6, 7) -> "Repeats weekends (Sat–Sun)"
+                    sorted.size == 7 -> "Daily from $dateText$timeSuffix"
+                    sorted == listOf(1, 2, 3, 4, 5) -> "Weekdays (Mon–Fri)$timeSuffix"
+                    sorted == listOf(6, 7) -> "Weekends (Sat–Sun)$timeSuffix"
                     else -> {
-                        val names = mapOf(
-                            1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu",
-                            5 to "Fri", 6 to "Sat", 7 to "Sun"
-                        )
-                        "Repeats every ${sorted.mapNotNull { names[it] }.joinToString(", ")}"
+                        val names = mapOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat", 7 to "Sun")
+                        "Every ${sorted.mapNotNull { names[it] }.joinToString(", ")}$timeSuffix"
                     }
                 }
             }
-            else -> {
-                val targetDate = if (selectedDays.isNotEmpty()) {
-                    val nearest = selectedDays
-                        .map { FocusLogic.nextOccurrenceOfWeekday(it, today) }
-                        .minOrNull() ?: today
-                    nearest
-                } else {
-                    today
-                }
-                val label = when {
-                    targetDate.isEqual(today) -> "Today"
-                    targetDate.isEqual(today.plusDays(1)) -> "Tomorrow"
-                    else -> targetDate.format(DateTimeFormatter.ofPattern("EEE, dd MMM"))
-                }
-                "One-time To-Do • Scheduled for $label"
-            }
+            else -> "One-time To-Do • $dateText$timeSuffix"
         }
     }
 
@@ -167,6 +215,7 @@ fun UnifiedFocusAddSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -179,13 +228,18 @@ fun UnifiedFocusAddSheet(
             ) {
                 Column {
                     Text(
-                        text = if (editingHabit != null) "Edit Routine" else if (effectiveRepeat) "New Routine" else "New Task",
+                        text = when {
+                            editingHabit != null -> "Edit Habit"
+                            editingTodo != null -> "Edit To-Do"
+                            effectiveRepeat -> "New Habit"
+                            else -> "New To-Do"
+                        },
                         color = colors.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (effectiveRepeat) "Alarm-style recurring habit" else "One-time focus task",
+                        text = if (effectiveRepeat) "Recurring routine with streak tracking" else "Scheduled task with optional time & subject",
                         color = colors.textSecondary,
                         fontSize = 11.5.sp
                     )
@@ -207,13 +261,13 @@ fun UnifiedFocusAddSheet(
                 }
             }
 
-            // Title input
+            // 1. Title Input
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
                 placeholder = {
                     Text(
-                        text = "e.g., Thermal numericals, Laundry, Pushups...",
+                        text = "e.g., Thermal numericals, Lab file, Pushups...",
                         color = colors.textMuted,
                         fontSize = 13.5.sp
                     )
@@ -233,7 +287,113 @@ fun UnifiedFocusAddSheet(
                     .testTag("focus_unified_title_input")
             )
 
-            // Auto-detected Category Chips Row
+            // 2. Always-Visible Date & Optional Time Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Left Pill: Date Picker (defaults to Today)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surfaceVariant)
+                        .border(0.6.dp, colors.border, RoundedCornerShape(14.dp))
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            showDatePicker = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 11.dp)
+                        .testTag("focus_unified_date_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarToday,
+                        contentDescription = "Select Date",
+                        tint = colors.primaryAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (effectiveRepeat) "Start Date" else "Date",
+                            color = colors.textMuted,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = selectedDate.format(displayDateFormatter),
+                            color = colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Right Pill: Optional Time Picker
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surfaceVariant)
+                        .border(
+                            width = 0.6.dp,
+                            color = if (selectedTimeMinutes != null) colors.primaryAccent.copy(alpha = 0.55f) else colors.border,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            showTimePicker = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 11.dp)
+                        .testTag("focus_unified_time_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = "Optional Time",
+                        tint = if (selectedTimeMinutes != null) colors.primaryAccent else colors.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Time",
+                            color = colors.textMuted,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = selectedTimeMinutes?.let { FocusLogic.formatMinuteOfDay(it) } ?: "Optional time",
+                            color = if (selectedTimeMinutes != null) colors.textPrimary else colors.textSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selectedTimeMinutes != null) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (selectedTimeMinutes != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear Time",
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable {
+                                    CaliperSoundManager.playSnap(view)
+                                    selectedTimeMinutes = null
+                                }
+                                .testTag("focus_unified_clear_time_btn")
+                        )
+                    }
+                }
+            }
+
+            // 3A. Auto-Detected Category Chips
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -264,10 +424,7 @@ fun UnifiedFocusAddSheet(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (isSelected) colors.primaryAccent
-                                    else colors.surfaceVariant
-                                )
+                                .background(if (isSelected) colors.primaryAccent else colors.surfaceVariant)
                                 .border(
                                     width = 0.5.dp,
                                     color = if (isSelected) colors.primaryAccent else colors.border,
@@ -293,7 +450,78 @@ fun UnifiedFocusAddSheet(
                 }
             }
 
-            // Alarm-Style Single-Row Day Pills + Alt Pill
+            // 3B. Optional Subject Tag Chips (None + Active Semester Subject Codes)
+            if (subjects.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Subject Tag (Optional)",
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        val isNoneSelected = selectedSubjectId == null
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isNoneSelected) colors.primaryAccent.copy(alpha = 0.16f) else colors.surfaceVariant)
+                                .border(
+                                    width = 0.5.dp,
+                                    color = if (isNoneSelected) colors.primaryAccent else colors.border,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    CaliperSoundManager.playSnap(view)
+                                    selectedSubjectId = null
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                .testTag("focus_subject_chip_none")
+                        ) {
+                            Text(
+                                text = "None",
+                                color = if (isNoneSelected) colors.primaryAccent else colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isNoneSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+
+                        subjects.forEach { subject ->
+                            val isSelected = selectedSubjectId == subject.id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSelected) colors.primaryAccent else colors.surfaceVariant)
+                                    .border(
+                                        width = 0.5.dp,
+                                        color = if (isSelected) colors.primaryAccent else colors.border,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        CaliperSoundManager.playSnap(view)
+                                        CaliperHapticManager.tick(context)
+                                        selectedSubjectId = if (isSelected) null else subject.id
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    .testTag("focus_subject_chip_${subject.code}")
+                            ) {
+                                Text(
+                                    text = subject.code,
+                                    color = if (isSelected) colors.onPrimaryAccent else colors.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Optional Repeat Section (Clean Progressive Disclosure)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -303,98 +531,6 @@ fun UnifiedFocusAddSheet(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .alpha(if (isAlternateDay) 0.4f else 1f),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        dayPills.forEach { (isoDay, letter) ->
-                            val isSelected = !isAlternateDay && (isoDay in selectedDays)
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isAlternateDay -> colors.surface
-                                            isSelected -> colors.primaryAccent
-                                            else -> colors.surface
-                                        }
-                                    )
-                                    .border(
-                                        width = 0.5.dp,
-                                        color = if (isSelected) colors.primaryAccent else colors.border,
-                                        shape = CircleShape
-                                    )
-                                    .clickable(enabled = !isAlternateDay) {
-                                        CaliperSoundManager.playSnap(view)
-                                        CaliperHapticManager.tick(context)
-                                        selectedDays = if (effectiveRepeat) {
-                                            if (isoDay in selectedDays) selectedDays - isoDay
-                                            else selectedDays + isoDay
-                                        } else {
-                                            // One-time task: single upcoming day selection
-                                            if (selectedDays == setOf(isoDay)) emptySet()
-                                            else setOf(isoDay)
-                                        }
-                                    }
-                                    .testTag("focus_day_pill_$isoDay"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = letter,
-                                    color = if (isSelected) colors.onPrimaryAccent else colors.textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // Compact Alt pill (1-on / 1-off alternate day mode)
-                    Box(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isAlternateDay) colors.primaryAccent else colors.surface)
-                            .border(
-                                width = 0.6.dp,
-                                color = if (isAlternateDay) colors.primaryAccent else colors.border,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                CaliperSoundManager.playSnap(view)
-                                CaliperHapticManager.tick(context)
-                                isAlternateDay = !isAlternateDay
-                                if (isAlternateDay) {
-                                    isRepeatEnabled = true
-                                }
-                            }
-                            .padding(horizontal = 11.dp)
-                            .testTag("focus_alt_day_pill"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Alt",
-                            color = if (isAlternateDay) colors.onPrimaryAccent else colors.textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
-
-                // Single slim Repeat Switch (ON / OFF)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -428,16 +564,13 @@ fun UnifiedFocusAddSheet(
 
                     Switch(
                         checked = effectiveRepeat,
-                        enabled = editingHabit == null,
+                        enabled = !isEditingExisting,
                         onCheckedChange = { checked ->
                             CaliperSoundManager.playSnap(view)
                             CaliperHapticManager.tick(context)
                             isRepeatEnabled = checked
                             if (!checked) {
                                 isAlternateDay = false
-                                if (selectedDays.size > 1) {
-                                    selectedDays = setOf(today.dayOfWeek.value)
-                                }
                             } else if (selectedDays.isEmpty()) {
                                 selectedDays = setOf(1, 2, 3, 4, 5, 6, 7)
                             }
@@ -451,6 +584,99 @@ fun UnifiedFocusAddSheet(
                         modifier = Modifier.testTag("focus_repeat_switch")
                     )
                 }
+
+                // Reveal alarm-style M T W T F S S + Alt bar ONLY when Repeat is ON
+                AnimatedVisibility(
+                    visible = effectiveRepeat,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alpha(if (isAlternateDay) 0.4f else 1f),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                dayPills.forEach { (isoDay, letter) ->
+                                    val isSelected = !isAlternateDay && (isoDay in selectedDays)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    isAlternateDay -> colors.surface
+                                                    isSelected -> colors.primaryAccent
+                                                    else -> colors.surface
+                                                }
+                                            )
+                                            .border(
+                                                width = 0.5.dp,
+                                                color = if (isSelected) colors.primaryAccent else colors.border,
+                                                shape = CircleShape
+                                            )
+                                            .clickable(enabled = !isAlternateDay) {
+                                                CaliperSoundManager.playSnap(view)
+                                                CaliperHapticManager.tick(context)
+                                                selectedDays = if (isoDay in selectedDays) {
+                                                    selectedDays - isoDay
+                                                } else {
+                                                    selectedDays + isoDay
+                                                }
+                                            }
+                                            .testTag("focus_day_pill_$isoDay"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = letter,
+                                            color = if (isSelected) colors.onPrimaryAccent else colors.textPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isAlternateDay) colors.primaryAccent else colors.surface)
+                                    .border(
+                                        width = 0.6.dp,
+                                        color = if (isAlternateDay) colors.primaryAccent else colors.border,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        CaliperSoundManager.playSnap(view)
+                                        CaliperHapticManager.tick(context)
+                                        isAlternateDay = !isAlternateDay
+                                    }
+                                    .padding(horizontal = 11.dp)
+                                    .testTag("focus_alt_day_pill"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Alt",
+                                    color = if (isAlternateDay) colors.onPrimaryAccent else colors.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Primary Save Action
@@ -458,44 +684,43 @@ fun UnifiedFocusAddSheet(
                 onClick = {
                     if (!canSave) return@Button
                     val cleanTitle = title.trim()
+                    val dateIso = selectedDate.format(isoFormatter)
                     if (effectiveRepeat) {
                         val csv = if (isAlternateDay) {
                             "1,2,3,4,5,6,7"
                         } else {
                             selectedDays.sorted().joinToString(",")
                         }
-                        val anchor = when {
-                            isAlternateDay && editingHabit?.isAlternateDay == true -> editingHabit.anchorDate
-                            isAlternateDay -> today.format(isoFormatter)
-                            editingHabit != null -> editingHabit.anchorDate
-                            else -> today.format(isoFormatter)
-                        }
                         onSaveHabit(
                             cleanTitle,
                             selectedCategory.key,
                             csv,
                             isAlternateDay,
-                            anchor,
-                            editingHabit?.id ?: 0L
+                            dateIso,
+                            editingHabit?.id ?: 0L,
+                            selectedSubjectId,
+                            selectedTimeMinutes
                         )
                     } else {
-                        val targetDate = if (selectedDays.isNotEmpty()) {
-                            selectedDays
-                                .map { FocusLogic.nextOccurrenceOfWeekday(it, today) }
-                                .minOrNull() ?: today
-                        } else {
-                            today
-                        }
-                        val dueMillis = targetDate
-                            .atTime(LocalTime.of(23, 59))
+                        val hasTime = selectedTimeMinutes != null
+                        val dueLocalTime = selectedTimeMinutes?.let {
+                            LocalTime.of((it / 60).coerceIn(0, 23), (it % 60).coerceIn(0, 59))
+                        } ?: LocalTime.of(23, 59)
+
+                        val dueMillis = selectedDate
+                            .atTime(dueLocalTime)
                             .atZone(ZoneId.systemDefault())
                             .toInstant()
                             .toEpochMilli()
+
                         onSaveTodo(
                             cleanTitle,
                             selectedCategory.key,
+                            selectedSubjectId,
                             dueMillis,
-                            targetDate.format(isoFormatter)
+                            dateIso,
+                            hasTime,
+                            editingTodo?.id ?: 0L
                         )
                     }
                     onDismiss()
@@ -513,7 +738,8 @@ fun UnifiedFocusAddSheet(
             ) {
                 Text(
                     text = when {
-                        editingHabit != null -> "Update Routine"
+                        editingHabit != null -> "Update Habit"
+                        editingTodo != null -> "Update To-Do"
                         effectiveRepeat -> "Save Habit"
                         else -> "Save To-Do"
                     },
@@ -522,5 +748,96 @@ fun UnifiedFocusAddSheet(
                 )
             }
         }
+    }
+
+    // Material 3 Date Picker Dialog
+    if (showDatePicker) {
+        val initialMillis = remember(selectedDate) {
+            selectedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            selectedDate = Instant.ofEpochMilli(millis)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select", color = colors.primaryAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            },
+            colors = DatePickerDefaults.colors(containerColor = colors.surface)
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    // Material 3 Optional Time Picker Dialog
+    if (showTimePicker) {
+        val defaultMin = selectedTimeMinutes ?: (18 * 60) // 6:00 PM default when opening picker
+        val timePickerState = rememberTimePickerState(
+            initialHour = (defaultMin / 60).coerceIn(0, 23),
+            initialMinute = (defaultMin % 60).coerceIn(0, 59),
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Pick Time",
+                    color = colors.textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = timePickerState)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        selectedTimeMinutes = timePickerState.hour * 60 + timePickerState.minute
+                        showTimePicker = false
+                    }
+                ) {
+                    Text("Set Time", color = colors.primaryAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (selectedTimeMinutes != null) {
+                        TextButton(
+                            onClick = {
+                                selectedTimeMinutes = null
+                                showTimePicker = false
+                            }
+                        ) {
+                            Text("Clear", color = colors.dangerRed)
+                        }
+                    }
+                    TextButton(onClick = { showTimePicker = false }) {
+                        Text("Cancel", color = colors.textSecondary)
+                    }
+                }
+            }
+        )
     }
 }

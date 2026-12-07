@@ -19,5 +19,6 @@ data class TodoTaskEntity(
     val semesterId: Long = 1L,
     val category: String = "GENERAL",
     val scheduledDate: String? = null,
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val hasExplicitTime: Boolean = false
 )

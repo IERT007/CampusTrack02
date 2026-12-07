@@ -52,6 +52,7 @@ fun FocusTodoSubTab(
     tasks: List<TodoTaskEntity>,
     subjects: List<SubjectEntity>,
     onToggleTask: (id: Long, completed: Boolean) -> Unit,
+    onEditTask: (TodoTaskEntity) -> Unit = {},
     onDeleteTask: (id: Long) -> Unit,
     onOpenAddSheet: () -> Unit,
     modifier: Modifier = Modifier
@@ -167,6 +168,10 @@ fun FocusTodoSubTab(
                         .clip(RoundedCornerShape(18.dp))
                         .background(colors.surface)
                         .border(0.5.dp, colors.border, RoundedCornerShape(18.dp))
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            onEditTask(task)
+                        }
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                         .testTag("focus_todo_active_${task.id}"),
                     verticalAlignment = Alignment.CenterVertically
@@ -228,18 +233,34 @@ fun FocusTodoSubTab(
                                 )
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.primaryAccent.copy(alpha = 0.12f))
-                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                            ) {
-                                Text(
-                                    text = subject?.code ?: category.label,
-                                    color = colors.primaryAccent,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            if (subject != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(colors.primaryAccent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = subject.code,
+                                        color = colors.primaryAccent,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(colors.surfaceVariant)
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = category.label,
+                                        color = colors.textSecondary,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

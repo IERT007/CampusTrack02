@@ -300,19 +300,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val timeLogs: StateFlow<List<TimeLogEntity>> = repository.allTimeLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val timeBlocks: StateFlow<List<TimeBlockEntity>> = repository.allTimeBlocks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val selectedDateTimeSummary: StateFlow<com.example.domain.DailyTimeSummary> = combine(
         combine(selectedDate, logs, slots) { d, l, s -> Triple(d, l, s) },
-        combine(extraSlots, rescheduleOverrides, timeLogs) { e, o, t -> Triple(e, o, t) }
+        combine(extraSlots, rescheduleOverrides, timeBlocks) { e, o, tb -> Triple(e, o, tb) }
     ) { first, second ->
         val (dateStr, logList, slotList) = first
-        val (extraList, overrideList, timeLogList) = second
-        com.example.domain.FocusLogic.buildDailyTimeSummary(
+        val (extraList, overrideList, blockList) = second
+        com.example.domain.FocusLogic.buildDailyTimeSummaryFromBlocks(
             dateStr = dateStr,
             logs = logList,
             regularSlots = slotList,
             extraSlots = extraList,
             overrides = overrideList,
-            timeLogs = timeLogList
+            timeBlocks = blockList
         )
     }.stateIn(
         viewModelScope,
@@ -1322,26 +1325,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         subjectId: Long?,
         dueDateTimeMillis: Long,
         category: String = "GENERAL",
-        scheduledDate: String? = null
+        scheduledDate: String? = null,
+        hasExplicitTime: Boolean = false,
+        existingId: Long = 0L
     ) {
         if (!guardWritable()) return
         val semId = activeSemesterId.value
         viewModelScope.launch {
             val trimmed = title.trim()
             if (trimmed.isNotEmpty()) {
-                repository.addTodoTask(
-                    TodoTaskEntity(
-                        title = trimmed,
-                        subjectId = subjectId,
-                        dueDateTimeMillis = dueDateTimeMillis,
-                        isCompleted = false,
-                        createdAt = System.currentTimeMillis(),
-                        semesterId = semId,
-                        category = category,
-                        scheduledDate = scheduledDate,
-                        completedAt = null
+                if (existingId == 0L) {
+                    repository.addTodoTask(
+                        TodoTaskEntity(
+                            title = trimmed,
+                            subjectId = subjectId,
+                            dueDateTimeMillis = dueDateTimeMillis,
+                            isCompleted = false,
+                            createdAt = System.currentTimeMillis(),
+                            semesterId = semId,
+                            category = category,
+                            scheduledDate = scheduledDate,
+                            completedAt = null,
+                            hasExplicitTime = hasExplicitTime
+                        )
                     )
-                )
+                } else {
+                    val existing = todoTasks.value.find { it.id == existingId }
+                    repository.updateTodoTask(
+                        (existing ?: TodoTaskEntity(
+                            id = existingId,
+                            title = trimmed,
+                            dueDateTimeMillis = dueDateTimeMillis,
+                            semesterId = semId
+                        )).copy(
+                            title = trimmed,
+                            subjectId = subjectId,
+                            dueDateTimeMillis = dueDateTimeMillis,
+                            category = category,
+                            scheduledDate = scheduledDate,
+                            hasExplicitTime = hasExplicitTime
+                        )
+                    )
+                }
                 com.example.audio.CaliperSoundManager.playSuccess()
                 com.example.audio.CaliperHapticManager.tick(getApplication())
             }
@@ -1797,18 +1822,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Focus Module Actions (Habits & 24-Hour Time Log) ---
+    // --- Focus Module Actions (Habits & Chronological Time-Block Log) ---
     fun saveHabit(
         title: String,
         category: String,
         daysOfWeekCsv: String,
         isAlternateDay: Boolean,
         anchorDate: String = LocalDate.now().format(dateFormatter),
-        existingId: Long = 0L
+        existingId: Long = 0L,
+        subjectId: Long? = null,
+        reminderTimeMinutes: Int? = null
     ) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
+            val existing = if (existingId != 0L) habits.value.find { it.id == existingId } else null
             val entity = HabitEntity(
                 id = existingId,
                 title = trimmed,
@@ -1816,8 +1844,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 daysOfWeekCsv = daysOfWeekCsv.ifBlank { "1,2,3,4,5,6,7" },
                 isAlternateDay = isAlternateDay,
                 anchorDate = anchorDate.ifBlank { LocalDate.now().format(dateFormatter) },
-                createdAt = System.currentTimeMillis(),
-                isArchived = false
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                isArchived = existing?.isArchived ?: false,
+                subjectId = subjectId,
+                reminderTimeMinutes = reminderTimeMinutes
             )
             if (existingId == 0L) {
                 repository.addHabit(entity)
@@ -1867,6 +1897,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteHabit(habitId: Long) {
         viewModelScope.launch {
             repository.deleteHabit(habitId)
+            com.example.audio.CaliperSoundManager.playThud()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun saveTimeBlock(
+        date: String,
+        startMinute: Int,
+        endMinute: Int,
+        title: String,
+        bucket: String,
+        existingId: Long = 0L
+    ) {
+        val cleanStart = startMinute.coerceIn(0, 1439)
+        val cleanEnd = endMinute.coerceIn(1, 1440)
+        if (cleanEnd <= cleanStart) return
+        val cleanTitle = title.trim().ifBlank {
+            com.example.domain.TimeLogBucket.entries.find { it.key == bucket }?.label ?: "Focus Block"
+        }
+        viewModelScope.launch {
+            val existing = if (existingId != 0L) timeBlocks.value.find { it.id == existingId } else null
+            val entity = TimeBlockEntity(
+                id = existingId,
+                date = date,
+                startMinute = cleanStart,
+                endMinute = cleanEnd,
+                title = cleanTitle,
+                bucket = bucket,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+            )
+            if (existingId == 0L) {
+                repository.addTimeBlock(entity)
+            } else {
+                repository.updateTimeBlock(entity)
+            }
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    fun deleteTimeBlock(blockId: Long) {
+        viewModelScope.launch {
+            repository.deleteTimeBlock(blockId)
             com.example.audio.CaliperSoundManager.playThud()
             com.example.audio.CaliperHapticManager.tick(getApplication())
         }

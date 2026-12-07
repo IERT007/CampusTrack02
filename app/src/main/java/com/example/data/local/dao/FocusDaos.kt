@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Update
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.HabitLogEntity
+import com.example.data.local.entity.TimeBlockEntity
 import com.example.data.local.entity.TimeLogEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -86,4 +87,28 @@ interface TimeLogDao {
 
     @Query("DELETE FROM time_logs")
     suspend fun deleteAllTimeLogs()
+}
+
+@Dao
+interface TimeBlockDao {
+    @Query("SELECT * FROM time_blocks ORDER BY date DESC, startMinute ASC, createdAt ASC")
+    fun getAllTimeBlocks(): Flow<List<TimeBlockEntity>>
+
+    @Query("SELECT * FROM time_blocks ORDER BY date DESC, startMinute ASC, createdAt ASC")
+    suspend fun getAllTimeBlocksDirect(): List<TimeBlockEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTimeBlock(block: TimeBlockEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTimeBlocks(blocks: List<TimeBlockEntity>)
+
+    @Update
+    suspend fun updateTimeBlock(block: TimeBlockEntity)
+
+    @Query("DELETE FROM time_blocks WHERE id = :blockId")
+    suspend fun deleteTimeBlockById(blockId: Long)
+
+    @Query("DELETE FROM time_blocks")
+    suspend fun deleteAllTimeBlocks()
 }

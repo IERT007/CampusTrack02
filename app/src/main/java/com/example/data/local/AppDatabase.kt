@@ -29,9 +29,10 @@ import com.example.data.local.entity.*
         ExamEntity::class,
         HabitEntity::class,
         HabitLogEntity::class,
-        TimeLogEntity::class
+        TimeLogEntity::class,
+        TimeBlockEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -55,6 +56,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun habitDao(): HabitDao
     abstract fun habitLogDao(): HabitLogDao
     abstract fun timeLogDao(): TimeLogDao
+    abstract fun timeBlockDao(): TimeBlockDao
     fun scheduleDao(): ScheduleDao = extraSlotDao()
 
     companion object {
@@ -215,6 +217,36 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit non-destructive migration from v10 -> v11 (Caliper v2.2.1):
+         * - Creates `time_blocks` table for chronological hourly time-block logging
+         * - Adds optional `subjectId` and `reminderTimeMinutes` to `habits`
+         * - Adds `hasExplicitTime` flag to `todo_tasks`
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `time_blocks` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `startMinute` INTEGER NOT NULL,
+                        `endMinute` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `bucket` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE INDEX IF NOT EXISTS `index_time_blocks_date`
+                    ON `time_blocks` (`date`)
+                """.trimIndent())
+
+                db.execSQL("ALTER TABLE `habits` ADD COLUMN `subjectId` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `habits` ADD COLUMN `reminderTimeMinutes` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `todo_tasks` ADD COLUMN `hasExplicitTime` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         private val seedDefaultSemesterCallback = object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -232,7 +264,14 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "campustrack_iert.db"
                 )
-                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
+                    )
                     .addCallback(seedDefaultSemesterCallback)
                     .build()
                 INSTANCE = instance
