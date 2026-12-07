@@ -41,7 +41,53 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Standalone Translucent Voice & Text Assistant Overlay (Jarvis / Friday) -->
+        <activity
+            android:name=".jarvis.AssistantOverlayActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.Caliper.Overlay"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Home Screen 4x1 Assistant Pill Widget -->
+        <receiver
+            android:name=".widget.CaliperAssistantWidgetProvider"
+            android:exported="true"
+            android:label="@string/tile_assistant_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_assistant_info" />
+        </receiver>
+
+        <!-- Quick Settings Tile for 1-Tap Voice Invocation -->
+        <service
+            android:name=".jarvis.CaliperAssistantTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_assistant"
+            android:label="@string/tile_assistant_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Alarm & Notification Receivers -->
         <receiver

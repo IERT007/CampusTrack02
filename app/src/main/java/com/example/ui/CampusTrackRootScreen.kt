@@ -36,12 +36,16 @@ typealias DashboardTab = AppTab
 fun CampusTrackRootScreen(
     viewModel: MainViewModel,
     pendingTargetTab: AppTab? = null,
-    onConsumeTargetTab: () -> Unit = {}
+    onConsumeTargetTab: () -> Unit = {},
+    pendingOpenSettings: Boolean = false,
+    onConsumeOpenSettings: () -> Unit = {}
 ) {
     MainScaffold(
         viewModel = viewModel,
         pendingTargetTab = pendingTargetTab,
-        onConsumeTargetTab = onConsumeTargetTab
+        onConsumeTargetTab = onConsumeTargetTab,
+        pendingOpenSettings = pendingOpenSettings,
+        onConsumeOpenSettings = onConsumeOpenSettings
     )
 }
 

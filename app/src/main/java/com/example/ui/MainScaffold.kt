@@ -50,6 +50,8 @@ fun MainScaffold(
     viewModel: MainViewModel,
     pendingTargetTab: AppTab? = null,
     onConsumeTargetTab: () -> Unit = {},
+    pendingOpenSettings: Boolean = false,
+    onConsumeOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -58,7 +60,7 @@ fun MainScaffold(
 
     var currentTab by remember { mutableStateOf(pendingTargetTab ?: AppTab.TODAY) }
     var activeFocusSubTab by remember { mutableStateOf(FocusSubTab.HABITS) }
-    var showSettingsScreen by remember { mutableStateOf(false) }
+    var showSettingsScreen by remember { mutableStateOf(pendingOpenSettings) }
     var showJarvisSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingTargetTab) {
@@ -66,6 +68,14 @@ fun MainScaffold(
             showSettingsScreen = false
             currentTab = pendingTargetTab
             onConsumeTargetTab()
+        }
+    }
+
+    LaunchedEffect(pendingOpenSettings) {
+        if (pendingOpenSettings) {
+            showJarvisSheet = false
+            showSettingsScreen = true
+            onConsumeOpenSettings()
         }
     }
 

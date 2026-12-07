@@ -3,4 +3,9 @@
     <string name="widget_description">Caliper Tactical Live Class and Attendance Widget</string>
     <string name="widget_todo_description">Caliper Mechanical To-Do and Submissions Widget</string>
     <string name="widget_matrix_description">Caliper Attendance Matrix Heatmap Widget</string>
+    <string name="widget_assistant_description">Ask Jarvis or Friday — Instant Caliper Assistant Pill</string>
+    <string name="widget_assistant_default_hint">Ask Jarvis…</string>
+    <string name="tile_assistant_label">Caliper Assistant</string>
+    <string name="shortcut_voice_assistant_short">Voice Assistant</string>
+    <string name="shortcut_voice_assistant_long">Ask Jarvis or Friday</string>
 </resources>

@@ -42,30 +42,72 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
+import com.example.jarvis.AssistantPersona
 import com.example.jarvis.JarvisChatMessage
 import com.example.jarvis.SpeechLangMode
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CaliperTheme
+import kotlinx.coroutines.delay
 
 /**
- * Project Jarvis — In-App Voice & Text Overlay Sheet (Caliper v2.4.0)
- * 100% opaque theme-aware ColorOS modal container in both Light and Dark modes.
+ * Project Jarvis & Friday — ModalBottomSheet Assistant Overlay (Caliper v2.4.1)
+ *
+ * Fixes bottom composer clipping behind system navigation bars & soft keyboard via:
+ * - `ModalBottomSheet` with `skipPartiallyExpanded = true` and zero internal contentWindowInsets
+ * - Root `Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding().imePadding())`
+ * - Scrollable `LazyColumn` with `Modifier.weight(1f).fillMaxWidth()`
+ * - Starter prompt chips collapsed automatically once chat messages exist
+ * - Explicit safe padding on the bottom composer row
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JarvisOverlaySheet(
     viewModel: MainViewModel,
     onDismiss: () -> Unit,
-    onOpenSettingsVault: () -> Unit
+    onOpenSettingsVault: () -> Unit,
+    autoStartListening: Boolean = false
+) {
+    val colors = CaliperTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            viewModel.stopJarvisSpeech()
+            onDismiss()
+        },
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.50f),
+        tonalElevation = 0.dp,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    ) {
+        JarvisAssistantSheetContent(
+            viewModel = viewModel,
+            onDismiss = onDismiss,
+            onOpenSettingsVault = onOpenSettingsVault,
+            autoStartListening = autoStartListening
+        )
+    }
+}
+
+@Composable
+fun JarvisAssistantSheetContent(
+    viewModel: MainViewModel,
+    onDismiss: () -> Unit,
+    onOpenSettingsVault: () -> Unit,
+    autoStartListening: Boolean = false
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val colors = CaliperTheme.colors
 
+    val persona by viewModel.assistantPersona.collectAsState()
     val vaultState by viewModel.jarvisVaultState.collectAsState()
     val messages by viewModel.jarvisMessages.collectAsState()
     val isBusy by viewModel.isJarvisBusy.collectAsState()
@@ -74,6 +116,7 @@ fun JarvisOverlaySheet(
     var inputText by remember { mutableStateOf("") }
     var isListening by remember { mutableStateOf(false) }
     var partialSpeech by remember { mutableStateOf("") }
+    var autoListenConsumed by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
@@ -83,7 +126,6 @@ fun JarvisOverlaySheet(
         }
     }
 
-    // Native Android SpeechRecognizer lifecycle
     val speechRecognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
             SpeechRecognizer.createSpeechRecognizer(context)
@@ -162,7 +204,23 @@ fun JarvisOverlaySheet(
         if (granted) {
             startSpeechCapture()
         } else {
-            Toast.makeText(context, "Microphone permission is required for Jarvis voice input", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Microphone permission is required for voice input", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(autoStartListening) {
+        if (autoStartListening && !autoListenConsumed) {
+            autoListenConsumed = true
+            delay(280)
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                startSpeechCapture()
+            } else {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 
@@ -173,520 +231,535 @@ fun JarvisOverlaySheet(
         "Weekly productive audit"
     )
 
-    Dialog(
-        onDismissRequest = {
-            viewModel.stopJarvisSpeech()
-            onDismiss()
-        },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.88f)
+            .navigationBarsPadding()
+            .imePadding()
+            .testTag("jarvis_overlay_sheet")
     ) {
+        // Slim Drag Handle
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.50f))
-                .imePadding()
-                .systemBarsPadding(),
-            contentAlignment = Alignment.BottomCenter
+                .fillMaxWidth()
+                .padding(top = 10.dp, bottom = 4.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Surface(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 600.dp)
-                    .fillMaxHeight(0.88f)
-                    .testTag("jarvis_overlay_sheet"),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = colors.surface,
-                tonalElevation = 0.dp,
-                shadowElevation = 16.dp,
-                border = BorderStroke(0.5.dp, colors.border)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(colors.border)
+            )
+        }
+
+        // Fixed Top Header Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Drag Handle Indicator
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (persona == AssistantPersona.FRIDAY) Icons.Rounded.GraphicEq else Icons.Rounded.AutoAwesome,
+                        contentDescription = persona.displayName,
+                        tint = colors.primaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = persona.displayName,
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (vaultState.hasAnyConfiguredProvider) {
+                            vaultState.primaryProvider.displayName
+                        } else {
+                            "Add API Key"
+                        },
+                        color = if (vaultState.hasAnyConfiguredProvider) colors.textSecondary else colors.warnAmber,
+                        fontSize = 10.5.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Compact Persona Quick-Switch Pill (Jarvis | Friday)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceVariant)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                    .padding(2.dp)
+                    .testTag("sheet_persona_toggle"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AssistantPersona.entries.forEach { option ->
+                    val selected = persona == option
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 4.dp),
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) colors.primaryAccent else Color.Transparent)
+                            .clickable {
+                                if (!selected) {
+                                    CaliperSoundManager.playSnap(view)
+                                    viewModel.setAssistantPersona(option)
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("sheet_persona_${option.key.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(colors.border)
+                        Text(
+                            text = option.displayName,
+                            color = if (selected) colors.onPrimaryAccent else colors.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
 
-                    // Top Header Bar
-                    Row(
+            Spacer(modifier = Modifier.width(2.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        CaliperHapticManager.tick(context)
+                        viewModel.setJarvisVoiceReplyEnabled(!vaultState.voiceReplyEnabled)
+                    },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("jarvis_voice_reply_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (vaultState.voiceReplyEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = if (vaultState.voiceReplyEnabled) "Mute Voice Replies" else "Unmute Voice Replies",
+                        tint = if (vaultState.voiceReplyEnabled) colors.primaryAccent else colors.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                if (messages.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            CaliperHapticManager.tick(context)
+                            viewModel.clearJarvisChat()
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .size(34.dp)
+                            .testTag("jarvis_clear_chat_btn")
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "Jarvis",
-                                    tint = colors.primaryAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = "Jarvis",
-                                    color = colors.textPrimary,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = if (vaultState.hasAnyConfiguredProvider) {
-                                        "${vaultState.primaryProvider.displayName}${if (vaultState.autoFallbackEnabled) " • Auto-Fallback" else ""}"
-                                    } else {
-                                        "API Key Required • Tap Settings"
-                                    },
-                                    color = if (vaultState.hasAnyConfiguredProvider) colors.textSecondary else colors.warnAmber,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Clear Chat",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Voice Reply Mute/Unmute Toggle
-                            IconButton(
-                                onClick = {
-                                    CaliperHapticManager.tick(context)
-                                    viewModel.setJarvisVoiceReplyEnabled(!vaultState.voiceReplyEnabled)
-                                },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("jarvis_voice_reply_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = if (vaultState.voiceReplyEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                                    contentDescription = if (vaultState.voiceReplyEnabled) "Mute Voice Replies" else "Unmute Voice Replies",
-                                    tint = if (vaultState.voiceReplyEnabled) colors.primaryAccent else colors.textMuted,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                IconButton(
+                    onClick = {
+                        CaliperSoundManager.playSnap(view)
+                        viewModel.stopJarvisSpeech()
+                        onDismiss()
+                        onOpenSettingsVault()
+                    },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("jarvis_open_vault_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = "API Vault",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
 
-                            // Clear Chat
-                            if (messages.isNotEmpty()) {
-                                IconButton(
+                IconButton(
+                    onClick = {
+                        viewModel.stopJarvisSpeech()
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("jarvis_close_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+
+        // Middle Scrollable Chat Feed (weight(1f) prevents pushing bottom composer off-screen)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (messages.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.surfaceVariant,
+                        border = BorderStroke(0.5.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${persona.displayName} • Caliper Live Assistant",
+                                color = colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Ask about today's timetable, safe bunk margins, habits, 7-day study audit, or log a study block and add tasks. Speak or type in English, Hinglish, or Hindi.",
+                                color = colors.textSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            )
+                            if (!vaultState.hasAnyConfiguredProvider) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Button(
                                     onClick = {
-                                        CaliperHapticManager.tick(context)
-                                        viewModel.clearJarvisChat()
+                                        onDismiss()
+                                        onOpenSettingsVault()
                                     },
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .testTag("jarvis_clear_chat_btn")
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.primaryAccent,
+                                        contentColor = colors.onPrimaryAccent
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("jarvis_setup_key_cta")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteSweep,
-                                        contentDescription = "Clear Chat",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(19.dp)
-                                    )
+                                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Add API Key in Settings", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
-                            }
-
-                            // Vault Settings Shortcut
-                            IconButton(
-                                onClick = {
-                                    CaliperSoundManager.playSnap(view)
-                                    viewModel.stopJarvisSpeech()
-                                    onDismiss()
-                                    onOpenSettingsVault()
-                                },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("jarvis_open_vault_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Key,
-                                    contentDescription = "Jarvis API Vault",
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    viewModel.stopJarvisSpeech()
-                                    onDismiss()
-                                },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("jarvis_close_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close Jarvis",
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
                         }
                     }
+                }
+            }
 
-                    HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+            items(messages, key = { it.id }) { msg ->
+                JarvisMessageBubble(
+                    message = msg,
+                    isSpeaking = isSpeaking,
+                    onSpeak = { viewModel.speakJarvisReply(msg.text) },
+                    onStopSpeech = { viewModel.stopJarvisSpeech() },
+                    onConfirmAction = { viewModel.confirmJarvisAction(msg.id) },
+                    onCancelAction = { viewModel.cancelJarvisAction(msg.id) }
+                )
+            }
 
-                    // Scrollable Conversation Feed
-                    LazyColumn(
-                        state = listState,
+            if (isBusy) {
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.surfaceVariant)
+                            .border(0.5.dp, colors.border, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        if (messages.isEmpty()) {
-                            item {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = colors.surfaceVariant,
-                                    border = BorderStroke(0.5.dp, colors.border),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Live Caliper Assistant",
-                                            color = colors.textPrimary,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "Ask about today's timetable, safe bunk margins, habits, 7-day study audit, or tell me to log a study block, add a task, or remember a goal. Speak or type in English, Hinglish, or Hindi.",
-                                            color = colors.textSecondary,
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 18.sp
-                                        )
-                                        if (!vaultState.hasAnyConfiguredProvider) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Button(
-                                                onClick = {
-                                                    onDismiss()
-                                                    onOpenSettingsVault()
-                                                },
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = colors.primaryAccent,
-                                                    contentColor = colors.onPrimaryAccent
-                                                ),
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.testTag("jarvis_setup_key_cta")
-                                            ) {
-                                                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Add API Key in Settings", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primaryAccent
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${persona.displayName} is thinking...",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
 
-                        items(messages, key = { it.id }) { msg ->
-                            JarvisMessageBubble(
-                                message = msg,
-                                isSpeaking = isSpeaking,
-                                onSpeak = { viewModel.speakJarvisReply(msg.text) },
-                                onStopSpeech = { viewModel.stopJarvisSpeech() },
-                                onConfirmAction = { viewModel.confirmJarvisAction(msg.id) },
-                                onCancelAction = { viewModel.cancelJarvisAction(msg.id) }
+        // Starter Prompt Chips: Shown ONLY when chat is empty so active conversations stay uncluttered
+        if (messages.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                starterPrompts.forEach { prompt ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceVariant)
+                            .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isBusy) {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                viewModel.sendJarvisPrompt(prompt)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = prompt,
+                            color = colors.textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active Voice Capture Banner
+        if (isListening) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.primaryAccent.copy(alpha = 0.14f))
+                    .border(0.5.dp, colors.primaryAccent, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = colors.primaryAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = partialSpeech.ifBlank { "Listening (${vaultState.speechLangMode.label})..." },
+                        color = colors.primaryAccent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        speechRecognizer?.stopListening()
+                        isListening = false
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("Stop", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+
+        // Bottom Composer with explicit safe padding above gesture bar & soft keyboard
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surface)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Mic:",
+                        color = colors.textMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    SpeechLangMode.entries.forEach { mode ->
+                        val selected = vaultState.speechLangMode == mode
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) colors.primaryAccent else colors.surfaceVariant)
+                                .border(
+                                    0.5.dp,
+                                    if (selected) colors.primaryAccent else colors.border,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { viewModel.setJarvisSpeechLangMode(mode) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("jarvis_lang_${mode.key}")
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = if (selected) colors.onPrimaryAccent else colors.textSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-
-                        if (isBusy) {
-                            item {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(colors.surfaceVariant)
-                                        .border(0.5.dp, colors.border, RoundedCornerShape(16.dp))
-                                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.primaryAccent
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Jarvis is thinking...",
-                                        color = colors.textSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                        }
                     }
+                }
 
-                    // Quick Starter Prompt Chips
+                if (isSpeaking) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.dangerRed.copy(alpha = 0.12f))
+                            .clickable { viewModel.stopJarvisSpeech() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        starterPrompts.forEach { prompt ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.surfaceVariant)
-                                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !isBusy) {
-                                        CaliperSoundManager.playSnap(view)
-                                        CaliperHapticManager.tick(context)
-                                        viewModel.sendJarvisPrompt(prompt)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                            ) {
-                                Text(
-                                    text = prompt,
-                                    color = colors.textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                        Icon(
+                            Icons.Rounded.StopCircle,
+                            contentDescription = "Stop speaking",
+                            tint = colors.dangerRed,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Stop Voice", color = colors.dangerRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = {
+                        Text(
+                            text = persona.widgetHint,
+                            color = colors.textMuted,
+                            fontSize = 13.sp
+                        )
+                    },
+                    singleLine = false,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary,
+                        focusedContainerColor = colors.surfaceVariant,
+                        unfocusedContainerColor = colors.surfaceVariant,
+                        focusedBorderColor = colors.primaryAccent,
+                        unfocusedBorderColor = colors.border,
+                        cursorColor = colors.primaryAccent
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (inputText.isNotBlank() && !isBusy) {
+                                val q = inputText
+                                inputText = ""
+                                viewModel.sendJarvisPrompt(q)
                             }
                         }
-                    }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("jarvis_prompt_input")
+                )
 
-                    // Active Voice Capture Banner
-                    if (isListening) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.primaryAccent.copy(alpha = 0.14f))
-                                .border(0.5.dp, colors.primaryAccent, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = colors.primaryAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = partialSpeech.ifBlank { "Listening (${vaultState.speechLangMode.label})..." },
-                                    color = colors.primaryAccent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    speechRecognizer?.stopListening()
-                                    isListening = false
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text("Stop", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
-
-                    // Bottom Composer (Language Pill + Text Input + Mic + Send)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.surface)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Compact Auto / HI / EN Speech Language Toggle
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "Mic:",
-                                    color = colors.textMuted,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                SpeechLangMode.entries.forEach { mode ->
-                                    val selected = vaultState.speechLangMode == mode
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (selected) colors.primaryAccent else colors.surfaceVariant)
-                                            .border(
-                                                0.5.dp,
-                                                if (selected) colors.primaryAccent else colors.border,
-                                                RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable { viewModel.setJarvisSpeechLangMode(mode) }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            .testTag("jarvis_lang_${mode.key}")
-                                    ) {
-                                        Text(
-                                            text = mode.label,
-                                            color = if (selected) colors.onPrimaryAccent else colors.textSecondary,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (isSpeaking) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(colors.dangerRed.copy(alpha = 0.12f))
-                                        .clickable { viewModel.stopJarvisSpeech() }
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.StopCircle,
-                                        contentDescription = "Stop speaking",
-                                        tint = colors.dangerRed,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Stop Voice", color = colors.dangerRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                // Mic Button (48dp minimum touch target)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isListening) colors.dangerRed else colors.surfaceVariant)
+                        .border(0.5.dp, if (isListening) colors.dangerRed else colors.border, CircleShape)
+                        .clickable(enabled = !isBusy) {
+                            CaliperHapticManager.tick(context)
+                            if (isListening) {
+                                speechRecognizer?.stopListening()
+                                isListening = false
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    startSpeechCapture()
+                                } else {
+                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             }
                         }
+                        .testTag("jarvis_mic_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = if (isListening) "Stop listening" else "Speak to ${persona.displayName}",
+                        tint = if (isListening) colors.onPrimaryAccent else colors.primaryAccent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                placeholder = {
-                                    Text(
-                                        text = "Ask Jarvis anything...",
-                                        color = colors.textMuted,
-                                        fontSize = 13.sp
-                                    )
-                                },
-                                singleLine = false,
-                                maxLines = 3,
-                                shape = RoundedCornerShape(18.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = colors.textPrimary,
-                                    unfocusedTextColor = colors.textPrimary,
-                                    focusedContainerColor = colors.surfaceVariant,
-                                    unfocusedContainerColor = colors.surfaceVariant,
-                                    focusedBorderColor = colors.primaryAccent,
-                                    unfocusedBorderColor = colors.border,
-                                    cursorColor = colors.primaryAccent
-                                ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(
-                                    onSend = {
-                                        if (inputText.isNotBlank() && !isBusy) {
-                                            val q = inputText
-                                            inputText = ""
-                                            viewModel.sendJarvisPrompt(q)
-                                        }
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("jarvis_prompt_input")
-                            )
-
-                            // Mic Button
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isListening) colors.dangerRed else colors.surfaceVariant)
-                                    .border(0.5.dp, if (isListening) colors.dangerRed else colors.border, CircleShape)
-                                    .clickable(enabled = !isBusy) {
-                                        CaliperHapticManager.tick(context)
-                                        if (isListening) {
-                                            speechRecognizer?.stopListening()
-                                            isListening = false
-                                        } else {
-                                            val hasPerm = ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.RECORD_AUDIO
-                                            ) == PackageManager.PERMISSION_GRANTED
-                                            if (hasPerm) {
-                                                startSpeechCapture()
-                                            } else {
-                                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            }
-                                        }
-                                    }
-                                    .testTag("jarvis_mic_btn"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                    contentDescription = if (isListening) "Stop listening" else "Speak to Jarvis",
-                                    tint = if (isListening) colors.onPrimaryAccent else colors.primaryAccent,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-
-                            // Send Button
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (inputText.isNotBlank() && !isBusy) colors.primaryAccent
-                                        else colors.surfaceVariant
-                                    )
-                                    .clickable(enabled = inputText.isNotBlank() && !isBusy) {
-                                        CaliperSoundManager.playSnap(view)
-                                        CaliperHapticManager.tick(context)
-                                        val q = inputText
-                                        inputText = ""
-                                        viewModel.sendJarvisPrompt(q)
-                                    }
-                                    .testTag("jarvis_send_btn"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = "Send prompt",
-                                    tint = if (inputText.isNotBlank() && !isBusy) colors.onPrimaryAccent else colors.textMuted,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                // Send Button (48dp minimum touch target)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (inputText.isNotBlank() && !isBusy) colors.primaryAccent
+                            else colors.surfaceVariant
+                        )
+                        .clickable(enabled = inputText.isNotBlank() && !isBusy) {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            val q = inputText
+                            inputText = ""
+                            viewModel.sendJarvisPrompt(q)
                         }
-                    }
+                        .testTag("jarvis_send_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send prompt",
+                        tint = if (inputText.isNotBlank() && !isBusy) colors.onPrimaryAccent else colors.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }
@@ -741,7 +814,6 @@ private fun JarvisMessageBubble(
                     lineHeight = 19.sp
                 )
 
-                // Safe-write confirmation chip
                 if (!message.confirmationChip.isNullOrBlank()) {
                     Row(
                         modifier = Modifier
@@ -768,7 +840,6 @@ private fun JarvisMessageBubble(
                     }
                 }
 
-                // Destructive / Bulk Overwrite inline Confirm / Cancel card
                 message.pendingAction?.let { pending ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -835,7 +906,6 @@ private fun JarvisMessageBubble(
                     }
                 }
 
-                // Cancelled or non-success action outcome tag
                 if (!message.actionOutcome.isNullOrBlank()) {
                     Text(
                         text = message.actionOutcome,
@@ -847,7 +917,6 @@ private fun JarvisMessageBubble(
             }
         }
 
-        // Provider Badge + Speak Button underneath Jarvis replies
         if (!message.isUser) {
             Row(
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp),

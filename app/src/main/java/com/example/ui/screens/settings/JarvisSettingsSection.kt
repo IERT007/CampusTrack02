@@ -24,9 +24,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.entity.JarvisMemoryEntity
+import com.example.jarvis.AssistantPersona
 import com.example.jarvis.JarvisProvider
 import com.example.jarvis.JarvisVoiceProfile
 import com.example.jarvis.ProviderConfig
@@ -46,7 +51,9 @@ import com.example.ui.theme.CaliperTheme
 fun JarvisSettingsSection(
     viewModel: MainViewModel
 ) {
+    val context = LocalContext.current
     val colors = CaliperTheme.colors
+    val persona by viewModel.assistantPersona.collectAsState()
     val vaultState by viewModel.jarvisVaultState.collectAsState()
     val testStatuses by viewModel.jarvisProviderTestStatus.collectAsState()
     val memories by viewModel.jarvisMemories.collectAsState()
@@ -54,7 +61,7 @@ fun JarvisSettingsSection(
     var expandedProvider by remember { mutableStateOf<JarvisProvider?>(JarvisProvider.GEMINI) }
     var showMemoryManager by remember { mutableStateOf(false) }
 
-    SettingsSectionHeader("JARVIS AI & API VAULT", Icons.Rounded.AutoAwesome, colors.primaryAccent)
+    SettingsSectionHeader("JARVIS & FRIDAY AI VAULT", Icons.Rounded.AutoAwesome, colors.primaryAccent)
 
     GlassCard(
         modifier = Modifier
@@ -87,6 +94,57 @@ fun JarvisSettingsSection(
         }
 
         Spacer(modifier = Modifier.height(14.dp))
+
+        // Dual AI Persona Switcher (Jarvis Male | Friday Female)
+        Text(
+            text = "ASSISTANT PERSONA",
+            color = colors.textSecondary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceVariant)
+                .padding(4.dp)
+                .testTag("settings_persona_selector"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AssistantPersona.entries.forEach { option ->
+                val isSelected = persona == option
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) colors.primaryAccent else Color.Transparent)
+                        .clickable { viewModel.setAssistantPersona(option) }
+                        .padding(vertical = 9.dp)
+                        .testTag("settings_persona_${option.key.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (option == AssistantPersona.JARVIS) "Jarvis (Male)" else "Friday (Female)",
+                        color = if (isSelected) colors.onPrimaryAccent else colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Shared API Vault, Room DB tools, and memories • Widget updates automatically",
+            color = colors.textMuted,
+            fontSize = 10.5.sp
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+        Spacer(modifier = Modifier.height(12.dp))
 
         // Primary Provider Selector
         Text(
@@ -219,29 +277,23 @@ fun JarvisSettingsSection(
         HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Jarvis Voice Profile Selector
+        // Voice Profile & Accent Selector + Test Voice + System TTS Voices helper
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "JARVIS VOICE PROFILE",
+                text = "VOICE ACCENT & PLAYBACK",
                 color = colors.textSecondary,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp
             )
             TextButton(
-                onClick = {
-                    val sample = when (vaultState.voiceProfile) {
-                        JarvisVoiceProfile.INDIAN -> "Namaste! Aaj ki saari classes track ho rahi hain."
-                        JarvisVoiceProfile.JARVIS_BRITISH -> "Good day, sir. Caliper attendance telemetry is online."
-                        JarvisVoiceProfile.AUTO_SWITCH -> "Jarvis online. Ready to check your classes and study plan."
-                    }
-                    viewModel.speakJarvisReply(sample)
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                onClick = { viewModel.testAssistantVoice() },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.testTag("settings_test_voice_btn")
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(3.dp))
@@ -279,12 +331,57 @@ fun JarvisSettingsSection(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = vaultState.voiceProfile.subtitle,
             color = colors.textMuted,
             fontSize = 11.sp
         )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Subtle Helper Button: Open Phone TTS Voices
+        OutlinedButton(
+            onClick = {
+                val ttsIntent = Intent("com.android.settings.TTS_SETTINGS").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(ttsIntent)
+                } catch (_: Exception) {
+                    try {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Open Settings → Text-to-speech output to install voices", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            border = BorderStroke(0.5.dp, colors.border),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = colors.surfaceVariant,
+                contentColor = colors.textPrimary
+            ),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("open_phone_tts_voices_btn")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.RecordVoiceOver,
+                contentDescription = null,
+                tint = colors.primaryAccent,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Open Phone TTS Voices",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
         HorizontalDivider(color = colors.divider, thickness = 0.5.dp)

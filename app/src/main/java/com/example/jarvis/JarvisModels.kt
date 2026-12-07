@@ -1,7 +1,39 @@
 package com.example.jarvis
 
 /**
- * Supported LLM API providers for Project Jarvis.
+ * Dual AI Persona sharing the same API Vault, Room DB tools, and persistent jarvis_memories.
+ */
+enum class AssistantPersona(
+    val key: String,
+    val displayName: String,
+    val widgetHint: String,
+    val testGreeting: String,
+    val indianGreeting: String
+) {
+    JARVIS(
+        key = "JARVIS",
+        displayName = "Jarvis",
+        widgetHint = "Ask Jarvis...",
+        testGreeting = "Jarvis online, all systems nominal.",
+        indianGreeting = "Jarvis online hai. Aaj ki saari classes aur tasks ready hain."
+    ),
+    FRIDAY(
+        key = "FRIDAY",
+        displayName = "Friday",
+        widgetHint = "Ask Friday...",
+        testGreeting = "Friday online, ready when you are.",
+        indianGreeting = "Friday online hai. Batao aaj kya plan hai?"
+    );
+
+    companion object {
+        fun fromKey(key: String?): AssistantPersona {
+            return entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: JARVIS
+        }
+    }
+}
+
+/**
+ * Supported LLM API providers for Project Jarvis & Friday.
  * All keys are stored exclusively on-device in local private preferences and NEVER synced or exported.
  */
 enum class JarvisProvider(

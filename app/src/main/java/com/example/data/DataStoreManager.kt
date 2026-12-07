@@ -43,6 +43,9 @@ class DataStoreManager(private val context: Context) {
         val KEY_SUPABASE_USER_EMAIL = stringPreferencesKey("key_supabase_user_email")
         val KEY_SUPABASE_LAST_SYNCED_AT = stringPreferencesKey("key_supabase_last_synced_at")
 
+        // v2.4.1 Dual AI Persona Preference
+        val KEY_ASSISTANT_PERSONA = stringPreferencesKey("key_assistant_persona")
+
         // OTA Updater Throttle Key
         val KEY_OTA_LAST_CHECK_MILLIS = longPreferencesKey("key_ota_last_check_millis")
 
@@ -53,6 +56,7 @@ class DataStoreManager(private val context: Context) {
         const val DEFAULT_DAILY_STUDY_GOAL_MINUTES = 180 // 3.0 hours
         const val DEFAULT_EOD_REMINDER_ENABLED = true
         const val DEFAULT_EOD_REMINDER_TIME = "22:00"
+        const val DEFAULT_ASSISTANT_PERSONA = "JARVIS"
     }
 
     val semesterStartDateFlow: Flow<String> = context.dataStore.data.map { preferences ->
@@ -81,6 +85,10 @@ class DataStoreManager(private val context: Context) {
 
     val eodReminderTimeFlow: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[KEY_EOD_REMINDER_TIME]?.takeIf { it.contains(":") } ?: DEFAULT_EOD_REMINDER_TIME
+    }
+
+    val assistantPersonaFlow: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[KEY_ASSISTANT_PERSONA]?.takeIf { it.isNotBlank() } ?: DEFAULT_ASSISTANT_PERSONA
     }
 
     val supabaseSessionFlow: Flow<SupabaseSession?> = context.dataStore.data.map { prefs ->
@@ -117,6 +125,8 @@ class DataStoreManager(private val context: Context) {
     suspend fun getEodReminderEnabledDirect(): Boolean = eodReminderEnabledFlow.first()
 
     suspend fun getEodReminderTimeDirect(): String = eodReminderTimeFlow.first()
+
+    suspend fun getAssistantPersonaDirect(): String = assistantPersonaFlow.first()
 
     suspend fun setSemesterDates(startDate: String, endDate: String) {
         context.dataStore.edit { preferences ->
@@ -202,5 +212,18 @@ class DataStoreManager(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[KEY_OTA_LAST_CHECK_MILLIS] = millis
         }
+    }
+
+    suspend fun setAssistantPersona(personaKey: String) {
+        val clean = if (personaKey.equals("FRIDAY", ignoreCase = true)) "FRIDAY" else "JARVIS"
+        context.dataStore.edit { prefs ->
+            prefs[KEY_ASSISTANT_PERSONA] = clean
+        }
+        // Lightweight local mirror so RemoteViews widgets can read persona instantaneously without blocking
+        context.applicationContext
+            .getSharedPreferences("caliper_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putString("assistant_persona_key", clean)
+            .apply()
     }
 }

@@ -50,9 +50,10 @@ class JarvisAgentRepository(
     suspend fun handleUserMessage(
         userPrompt: String,
         history: List<JarvisChatMessage>,
-        vault: JarvisVaultState
+        vault: JarvisVaultState,
+        persona: AssistantPersona = AssistantPersona.JARVIS
     ): JarvisTurnResponse = withContext(Dispatchers.IO) {
-        val systemPrompt = buildSystemPrompt()
+        val systemPrompt = buildSystemPrompt(persona)
         val llmHistory = buildLlmHistory(history, userPrompt)
 
         val firstPass = llmClient.completeWithFallback(vault, systemPrompt, llmHistory)
@@ -171,7 +172,7 @@ class JarvisAgentRepository(
         }
     }
 
-    private suspend fun buildSystemPrompt(): String {
+    private suspend fun buildSystemPrompt(persona: AssistantPersona): String {
         val nowIst = ZonedDateTime.now(istZone)
         val todayStr = nowIst.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
         val timeStr = nowIst.format(DateTimeFormatter.ofPattern("hh:mm a (HH:mm)"))
@@ -194,8 +195,15 @@ class JarvisAgentRepository(
             memories.take(25).joinToString("\n") { "- [#${it.id} ${it.category}] ${it.content}" }
         }
 
+        val personaIntro = when (persona) {
+            AssistantPersona.JARVIS ->
+                "You are Jarvis, the personal intelligent male assistant built directly into the Caliper student productivity & attendance app (IERT Prayagraj). Maintain a calm, sharp, grounded tone."
+            AssistantPersona.FRIDAY ->
+                "You are Friday, the personal intelligent female assistant built directly into the Caliper student productivity & attendance app (IERT Prayagraj). Maintain a warm, sharp, grounded tone."
+        }
+
         return """
-You are Jarvis, the personal intelligent assistant built directly into the Caliper student productivity & attendance app (IERT Prayagraj).
+$personaIntro
 
 LIVE CONTEXT (IST / Asia/Kolkata):
 - Date: $todayStr ($dayName)
@@ -211,7 +219,7 @@ CRITICAL BEHAVIOR RULES:
    - If the user writes in English, reply strictly in crisp English.
    - If the user writes in Devanagari Hindi (हिंदी), reply strictly in Devanagari Hindi.
 2. TONE & LENGTH:
-   - Direct, practical, calm, concise (2-5 short sentences or tight bullets). No fluff, no markdown tables.
+   - Direct, practical, concise (2-5 short sentences or tight bullets). No fluff, no markdown tables.
 3. GENERAL Q&A:
    - For engineering, coding, study, math, or general questions, answer directly WITHOUT any `jarvis_action` block.
 4. APP ACTIONS (UNIFIED JSON PROTOCOL):

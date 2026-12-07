@@ -2040,9 +2040,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- v2.4.0 Project Jarvis StateFlows & Controllers ---
+    // --- v2.4.0 / v2.4.1 Project Jarvis & Friday StateFlows & Controllers ---
     val jarvisMemories: StateFlow<List<JarvisMemoryEntity>> = repository.allJarvisMemories
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val assistantPersona: StateFlow<AssistantPersona> = dataStoreManager.assistantPersonaFlow
+        .map { AssistantPersona.fromKey(it) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            AssistantPersona.fromKey(prefs.getString("assistant_persona_key", DataStoreManager.DEFAULT_ASSISTANT_PERSONA))
+        )
 
     val jarvisVaultState: StateFlow<JarvisVaultState> = jarvisVaultStore.state
 
@@ -2074,10 +2082,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val vault = jarvisVaultStore.currentState()
+                val currentPersona = assistantPersona.value
                 val turn = jarvisAgentRepository.handleUserMessage(
                     userPrompt = prompt,
                     history = historyBefore,
-                    vault = vault
+                    vault = vault,
+                    persona = currentPersona
                 )
                 val botMsg = JarvisChatMessage(
                     id = UUID.randomUUID().toString(),
@@ -2091,7 +2101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _jarvisMessages.value = _jarvisMessages.value + botMsg
 
                 if (!turn.isError && vault.voiceReplyEnabled) {
-                    jarvisVoiceEngine.speak(turn.assistantText, vault.voiceProfile)
+                    jarvisVoiceEngine.speak(turn.assistantText, vault.voiceProfile, currentPersona)
                 }
             } catch (e: Exception) {
                 _jarvisMessages.value = _jarvisMessages.value + JarvisChatMessage(
@@ -2146,7 +2156,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun speakJarvisReply(text: String) {
-        jarvisVoiceEngine.speak(text, jarvisVaultStore.currentState().voiceProfile)
+        jarvisVoiceEngine.speak(
+            text = text,
+            profile = jarvisVaultStore.currentState().voiceProfile,
+            persona = assistantPersona.value
+        )
+    }
+
+    fun testAssistantVoice() {
+        val persona = assistantPersona.value
+        val profile = jarvisVaultStore.currentState().voiceProfile
+        val greeting = when (profile) {
+            JarvisVoiceProfile.INDIAN -> persona.indianGreeting
+            else -> persona.testGreeting
+        }
+        jarvisVoiceEngine.speak(greeting, profile, persona)
+    }
+
+    fun setAssistantPersona(persona: AssistantPersona) {
+        jarvisVoiceEngine.stop()
+        prefs.edit().putString("assistant_persona_key", persona.key).apply()
+        viewModelScope.launch {
+            dataStoreManager.setAssistantPersona(persona.key)
+            com.example.widget.CaliperAssistantWidgetProvider.updateAllWidgets(getApplication())
+        }
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
     }
 
     fun stopJarvisSpeech() {

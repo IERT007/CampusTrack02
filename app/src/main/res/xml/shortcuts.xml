@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="caliper_voice_assistant"
+        android:enabled="true"
+        android:icon="@drawable/ic_qs_assistant"
+        android:shortcutShortLabel="@string/shortcut_voice_assistant_short"
+        android:shortcutLongLabel="@string/shortcut_voice_assistant_long">
+        <intent
+            android:action="android.intent.action.VOICE_COMMAND"
+            android:targetPackage="com.aistudio.campustrack.iert"
+            android:targetClass="com.example.jarvis.AssistantOverlayActivity">
+            <extra
+                android:name="com.example.jarvis.EXTRA_AUTO_LISTEN"
+                android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -9,6 +9,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.jarvis.AssistantOverlayActivity
 import com.example.notification.NotificationHelper
 import com.example.ui.CampusTrackRootScreen
 import com.example.ui.MainViewModel
@@ -17,6 +18,7 @@ import com.example.ui.theme.MyApplicationTheme
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLinkTab = mutableStateOf<AppTab?>(null)
+    private val pendingOpenSettings = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,7 +35,9 @@ class MainActivity : ComponentActivity() {
                 CampusTrackRootScreen(
                     viewModel = viewModel,
                     pendingTargetTab = pendingDeepLinkTab.value,
-                    onConsumeTargetTab = { pendingDeepLinkTab.value = null }
+                    onConsumeTargetTab = { pendingDeepLinkTab.value = null },
+                    pendingOpenSettings = pendingOpenSettings.value,
+                    onConsumeOpenSettings = { pendingOpenSettings.value = false }
                 )
             }
         }
@@ -50,6 +54,10 @@ class MainActivity : ComponentActivity() {
         if (target == NotificationHelper.TARGET_TAB_FOCUS) {
             pendingDeepLinkTab.value = AppTab.FOCUS
             intent.removeExtra(NotificationHelper.EXTRA_TARGET_TAB)
+        }
+        if (intent?.getBooleanExtra(AssistantOverlayActivity.EXTRA_OPEN_SETTINGS, false) == true) {
+            pendingOpenSettings.value = true
+            intent.removeExtra(AssistantOverlayActivity.EXTRA_OPEN_SETTINGS)
         }
     }
 }

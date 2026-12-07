@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_assistant_text">#FFF1F5F9</color>
+    <color name="widget_assistant_accent">#FF38BDF8</color>
+    <color name="widget_assistant_mic_icon">#FF0B1120</color>
+</resources>
