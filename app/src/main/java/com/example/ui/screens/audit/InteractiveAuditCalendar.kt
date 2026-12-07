@@ -309,7 +309,8 @@ fun InteractiveAuditCalendar(
         val semesterMonths = (1..12).map { YearMonth.of(currentYear, it) }
         AlertDialog(
             onDismissRequest = { showMonthPicker = false },
-            containerColor = colors.surfaceVariant,
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(22.dp),
             title = { Text("Select Month", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -709,8 +710,8 @@ fun DaySummaryModal(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surfaceVariant,
-        shape = RoundedCornerShape(20.dp),
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(22.dp),
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -35,6 +35,7 @@ import com.example.ui.navigation.AppTab
 import com.example.ui.screens.audit.AuditScreen
 import com.example.ui.screens.focus.FocusScreen
 import com.example.ui.screens.focus.FocusSubTab
+import com.example.ui.screens.jarvis.JarvisOverlaySheet
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.subjects.SafeZoneScreen
 import com.example.ui.screens.today.TodayScreen
@@ -58,6 +59,7 @@ fun MainScaffold(
     var currentTab by remember { mutableStateOf(pendingTargetTab ?: AppTab.TODAY) }
     var activeFocusSubTab by remember { mutableStateOf(FocusSubTab.HABITS) }
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var showJarvisSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingTargetTab) {
         if (pendingTargetTab != null) {
@@ -105,6 +107,9 @@ fun MainScaffold(
                         CaliperSoundManager.playSnap(view)
                         CaliperHapticManager.tick(context)
                         showSettingsScreen = true
+                    },
+                    onOpenJarvis = {
+                        showJarvisSheet = true
                     }
                 )
 
@@ -203,6 +208,14 @@ fun MainScaffold(
                     .padding(bottom = 10.dp)
             )
         }
+    }
+
+    if (showJarvisSheet) {
+        JarvisOverlaySheet(
+            viewModel = viewModel,
+            onDismiss = { showJarvisSheet = false },
+            onOpenSettingsVault = { showSettingsScreen = true }
+        )
     }
 
     OtaUpdateDialog(viewModel = viewModel)

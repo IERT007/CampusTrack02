@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -153,6 +155,7 @@ fun resolveNextUpcomingSlot(
 fun MainTopBar(
     viewModel: MainViewModel,
     onNavigateToSettings: () -> Unit,
+    onOpenJarvis: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -289,7 +292,31 @@ fun MainTopBar(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+
+                // Project Jarvis Entry Button
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.primaryAccent.copy(alpha = 0.12f))
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            onOpenJarvis()
+                        }
+                        .testTag("top_bar_jarvis_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Open Jarvis Assistant",
+                        tint = colors.primaryAccent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
 
                 Box(
                     modifier = Modifier
@@ -299,7 +326,8 @@ fun MainTopBar(
                             CaliperSoundManager.playSnap(view)
                             CaliperHapticManager.tick(context)
                             onNavigateToSettings()
-                        },
+                        }
+                        .testTag("top_bar_settings_btn"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

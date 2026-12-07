@@ -463,6 +463,9 @@ fun SettingsScreen(
                     }
                 }
 
+                // SECTION 1.5: Project Jarvis AI & On-Device API Vault (v2.4.0)
+                JarvisSettingsSection(viewModel = viewModel)
+
                 // SECTION 2: Soft Acoustic Engine & Vernier Haptics Hub
                 SettingsSectionHeader("SOFT ACOUSTIC & HAPTIC ENGINE", Icons.Default.VolumeUp, colors.primaryAccent)
 
@@ -1092,7 +1095,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSectionHeader(title: String, icon: ImageVector, color: Color) {
+internal fun SettingsSectionHeader(title: String, icon: ImageVector, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
         Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(8.dp))

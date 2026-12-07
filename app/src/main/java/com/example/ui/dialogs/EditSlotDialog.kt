@@ -1,5 +1,6 @@
 package com.example.ui.dialogs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,23 +9,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.example.audio.CaliperHapticManager
-import com.example.audio.CaliperSoundManager
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TimetableSlotEntity
-import com.example.ui.components.GlassCard
-import com.example.ui.theme.*
+import com.example.ui.components.triggerHapticFeedback
+import com.example.ui.theme.CaliperTheme
 
 @Composable
 fun EditSlotDialog(
@@ -35,189 +38,302 @@ fun EditSlotDialog(
     onDeleteSlot: (Long) -> Unit
 ) {
     val context = LocalContext.current
-    var selectedSubjectId by remember { mutableStateOf(slot.subjectId) }
+    val colors = CaliperTheme.colors
+
+    var selectedSubjectId by remember { mutableLongStateOf(slot.subjectId) }
     var startTime by remember { mutableStateOf(slot.startTime) }
     var endTime by remember { mutableStateOf(slot.endTime) }
     var roomNo by remember { mutableStateOf(slot.roomNo) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = onDismissRequest) {
-        GlassCard(
+    val textFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.primaryAccent,
+        unfocusedBorderColor = colors.border,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedContainerColor = colors.surfaceVariant,
+        unfocusedContainerColor = colors.surfaceVariant,
+        focusedLabelColor = colors.primaryAccent,
+        unfocusedLabelColor = colors.textSecondary,
+        cursorColor = colors.primaryAccent
+    )
+
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            backgroundColor = Color(0xF20C0E14),
-            borderColors = listOf(IceBlue.copy(alpha = 0.6f), GlassBorderBottom)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 520.dp)
+                .testTag("edit_slot_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = colors.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 12.dp,
+            border = BorderStroke(0.5.dp, colors.border)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp)
+                    .padding(20.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Edit Period Slot",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "Modify timing, room number, or reassign course",
-                    fontSize = 11.sp,
-                    color = TextSecondary
-                )
-
-                // Select Subject
-                Text("Select Subject", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = IceBlue)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    subjects.forEach { sub ->
-                        val isSelected = (sub.id == selectedSubjectId)
-                        Row(
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (isSelected) IceBlue.copy(alpha = 0.18f) else Color(0x0DFFFFFF),
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (isSelected) IceBlue else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .clickable {
-                                    CaliperSoundManager.playSnap()
-                                    CaliperHapticManager.tick(context)
-                                    selectedSubjectId = sub.id
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "${sub.code} - ${sub.name}",
-                                fontSize = 12.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) IceBlue else TextPrimary,
-                                modifier = Modifier.weight(1f)
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = colors.primaryAccent,
+                                modifier = Modifier.size(18.dp)
                             )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Edit Period Slot",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Update recurring weekly timetable entry",
+                                fontSize = 11.sp,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = onDismissRequest, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+
+                // Subject Picker
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "ASSIGNED SUBJECT",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textMuted,
+                        letterSpacing = 0.8.sp
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        subjects.forEach { subj ->
+                            val isSelected = (subj.id == selectedSubjectId)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isSelected) colors.primaryAccent.copy(alpha = 0.14f)
+                                        else colors.surfaceVariant
+                                    )
+                                    .border(
+                                        width = if (isSelected) 1.dp else 0.5.dp,
+                                        color = if (isSelected) colors.primaryAccent else colors.border,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        triggerHapticFeedback(context, false)
+                                        selectedSubjectId = subj.id
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = subj.name,
+                                        color = if (isSelected) colors.primaryAccent else colors.textPrimary,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = "${subj.code} • ${subj.facultyName}",
+                                        color = colors.textSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (isSelected) {
+                                    Text(
+                                        text = "SELECTED",
+                                        color = colors.primaryAccent,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.5.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                // Time fields
+                // Time Range Inputs
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedTextField(
                         value = startTime,
                         onValueChange = { startTime = it },
-                        label = { Text("Start (HH:mm)") },
-                        modifier = Modifier.weight(1f),
+                        label = { Text("Start (HH:mm)", fontSize = 11.sp) },
                         singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = IceBlue,
-                            unfocusedBorderColor = Color(0x33FFFFFF),
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
-                        )
+                        shape = RoundedCornerShape(14.dp),
+                        colors = textFieldColors,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_slot_start_input")
                     )
 
                     OutlinedTextField(
                         value = endTime,
                         onValueChange = { endTime = it },
-                        label = { Text("End (HH:mm)") },
-                        modifier = Modifier.weight(1f),
+                        label = { Text("End (HH:mm)", fontSize = 11.sp) },
                         singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = IceBlue,
-                            unfocusedBorderColor = Color(0x33FFFFFF),
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
-                        )
+                        shape = RoundedCornerShape(14.dp),
+                        colors = textFieldColors,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_slot_end_input")
                     )
                 }
 
-                // Room field
+                // Room Number
                 OutlinedTextField(
                     value = roomNo,
                     onValueChange = { roomNo = it },
-                    label = { Text("Room No / Hall") },
-                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Room / Lab Venue", fontSize = 11.sp) },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = IceBlue,
-                        unfocusedBorderColor = Color(0x33FFFFFF),
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    )
+                    shape = RoundedCornerShape(14.dp),
+                    colors = textFieldColors,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_slot_room_input")
                 )
 
-                // Delete confirmation or button
-                if (!showDeleteConfirm) {
-                    TextButton(
-                        onClick = {
-                            CaliperSoundManager.playAlert()
-                            showDeleteConfirm = true
-                        },
-                        colors = ButtonDefaults.textButtonColors(contentColor = SoftCoral)
+                Spacer(modifier = Modifier.height(2.dp))
+
+                // Delete & Save Action Row
+                if (showDeleteConfirm) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.dangerRed.copy(alpha = 0.12f))
+                            .border(0.5.dp, colors.dangerRed.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Delete Slot from Timetable", fontSize = 12.sp)
+                        Text(
+                            text = "Remove this slot from the weekly schedule?",
+                            color = colors.dangerRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showDeleteConfirm = false },
+                                border = BorderStroke(0.5.dp, colors.border),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Keep", color = colors.textPrimary, fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    triggerHapticFeedback(context, true)
+                                    onDeleteSlot(slot.id)
+                                    onDismissRequest()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.dangerRed,
+                                    contentColor = colors.onPrimaryAccent
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("confirm_delete_slot_btn")
+                            ) {
+                                Text("Delete", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
                     }
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        OutlinedButton(
+                            onClick = { showDeleteConfirm = true },
+                            border = BorderStroke(0.5.dp, colors.dangerRed.copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = colors.dangerRed.copy(alpha = 0.08f),
+                                contentColor = colors.dangerRed
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("delete_slot_btn")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Slot", modifier = Modifier.size(18.dp))
+                        }
+
                         Button(
                             onClick = {
-                                onDeleteSlot(slot.id)
+                                triggerHapticFeedback(context, false)
+                                val updated = slot.copy(
+                                    subjectId = selectedSubjectId,
+                                    startTime = startTime.trim(),
+                                    endTime = endTime.trim(),
+                                    roomNo = roomNo.trim()
+                                )
+                                onSaveSlot(updated)
                                 onDismissRequest()
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = SoftCoral),
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primaryAccent,
+                                contentColor = colors.onPrimaryAccent
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_slot_changes_btn")
                         ) {
-                            Text("Confirm Delete", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Save Changes", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         }
-                        Button(
-                            onClick = { showDeleteConfirm = false },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x22FFFFFF)),
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("Cancel", color = TextSecondary, fontSize = 11.sp)
-                        }
-                    }
-                }
-
-                // Actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismissRequest) {
-                        Text("Cancel", color = TextSecondary)
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            onSaveSlot(
-                                slot.copy(
-                                    subjectId = selectedSubjectId,
-                                    startTime = startTime,
-                                    endTime = endTime,
-                                    roomNo = roomNo
-                                )
-                            )
-                            onDismissRequest()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = IceBlue),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("Save Changes", color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
             }

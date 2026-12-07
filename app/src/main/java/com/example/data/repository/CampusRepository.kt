@@ -41,6 +41,7 @@ class CampusRepository(
     val allHabitLogs: Flow<List<HabitLogEntity>> = db.habitLogDao().getAllHabitLogs()
     val allTimeLogs: Flow<List<TimeLogEntity>> = db.timeLogDao().getAllTimeLogs()
     val allTimeBlocks: Flow<List<TimeBlockEntity>> = db.timeBlockDao().getAllTimeBlocks()
+    val allJarvisMemories: Flow<List<JarvisMemoryEntity>> = db.jarvisMemoryDao().getAllMemories()
 
     // --- Multi-Semester Profile Operations ---
     suspend fun ensureDefaultSemesterExists() = withContext(Dispatchers.IO) {
@@ -591,6 +592,47 @@ class CampusRepository(
         triggerSilentAutoBackup()
     }
 
+    // --- Project Jarvis Persistent Memories CRUD (Synced in Schema v2; API keys strictly excluded) ---
+    suspend fun getAllJarvisMemoriesDirect(): List<JarvisMemoryEntity> = withContext(Dispatchers.IO) {
+        db.jarvisMemoryDao().getAllMemoriesDirect()
+    }
+
+    suspend fun addJarvisMemory(category: String, content: String): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cleanCategory = category.trim().uppercase().let {
+            if (it in listOf("PREFERENCE", "GOAL", "ROUTINE", "ACADEMIC")) it else "PREFERENCE"
+        }
+        val id = db.jarvisMemoryDao().insertMemory(
+            JarvisMemoryEntity(
+                category = cleanCategory,
+                content = content.trim(),
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        triggerSilentAutoBackup()
+        id
+    }
+
+    suspend fun updateJarvisMemory(memory: JarvisMemoryEntity) = withContext(Dispatchers.IO) {
+        val cleanCategory = memory.category.trim().uppercase().let {
+            if (it in listOf("PREFERENCE", "GOAL", "ROUTINE", "ACADEMIC")) it else "PREFERENCE"
+        }
+        db.jarvisMemoryDao().updateMemory(
+            memory.copy(
+                category = cleanCategory,
+                content = memory.content.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun deleteJarvisMemory(id: Long) = withContext(Dispatchers.IO) {
+        db.jarvisMemoryDao().deleteMemoryById(id)
+        triggerSilentAutoBackup()
+    }
+
     // --- Semester Exam Mode CRUD ---
     suspend fun addExam(exam: ExamEntity): Long = withContext(Dispatchers.IO) {
         val id = db.examDao().insertExam(exam)
@@ -747,6 +789,7 @@ class CampusRepository(
         db.habitDao().deleteAllHabits()
         db.timeLogDao().deleteAllTimeLogs()
         db.timeBlockDao().deleteAllTimeBlocks()
+        db.jarvisMemoryDao().deleteAllMemories()
         if (!preserveSemesters) {
             db.semesterDao().deleteAllSemesters()
         }
@@ -1123,6 +1166,20 @@ class CampusRepository(
             timeBlocksArray.put(obj)
         }
         root.put("timeBlocks", timeBlocksArray)
+
+        // 18. Project Jarvis Memories (v2.4.0 — strictly NO API keys ever exported)
+        val jarvisMemoriesList = db.jarvisMemoryDao().getAllMemoriesDirect()
+        val jarvisMemoriesArray = JSONArray()
+        for (jm in jarvisMemoriesList) {
+            val obj = JSONObject()
+            obj.put("id", jm.id)
+            obj.put("category", jm.category)
+            obj.put("content", jm.content)
+            obj.put("createdAt", jm.createdAt)
+            obj.put("updatedAt", jm.updatedAt)
+            jarvisMemoriesArray.put(obj)
+        }
+        root.put("jarvisMemories", jarvisMemoriesArray)
 
         root.toString(2)
     }
@@ -1551,7 +1608,34 @@ class CampusRepository(
                 if (list.isNotEmpty()) db.timeBlockDao().insertTimeBlocks(list)
             }
 
-            // 18. Schema v2 Preferences (backward-compatible: missing in v2.0.1–v2.2.1 keeps defaults)
+            // 18. Project Jarvis Memories (backward-compatible: missing in v2.0.1–v2.3.0 defaults to empty)
+            val jarvisMemoriesKey = when {
+                root.has("jarvisMemories") -> "jarvisMemories"
+                root.has("jarvis_memories") -> "jarvis_memories"
+                else -> null
+            }
+            if (jarvisMemoriesKey != null) {
+                val array = root.getJSONArray(jarvisMemoriesKey)
+                val list = mutableListOf<JarvisMemoryEntity>()
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val text = obj.optString("content", "").trim()
+                    if (text.isNotEmpty()) {
+                        list.add(
+                            JarvisMemoryEntity(
+                                id = obj.optLong("id", 0L),
+                                category = obj.optString("category", "PREFERENCE").ifBlank { "PREFERENCE" },
+                                content = text,
+                                createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                                updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                            )
+                        )
+                    }
+                }
+                if (list.isNotEmpty()) db.jarvisMemoryDao().insertMemories(list)
+            }
+
+            // 19. Schema v2 Preferences (backward-compatible: missing in v2.0.1–v2.2.1 keeps defaults)
             val ctx = context
             if (ctx != null) {
                 val ds = com.example.data.DataStoreManager(ctx)

@@ -1,0 +1,858 @@
+package com.example.jarvis
+
+import com.example.data.local.AppDatabase
+import com.example.data.local.entity.HabitEntity
+import com.example.data.local.entity.TimeBlockEntity
+import com.example.data.local.entity.TodoTaskEntity
+import com.example.data.repository.CampusRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import kotlin.math.ceil
+import kotlin.math.floor
+
+data class JarvisTurnResponse(
+    val assistantText: String,
+    val providerBadge: String?,
+    val confirmationChip: String? = null,
+    val pendingAction: PendingJarvisAction? = null,
+    val isError: Boolean = false
+)
+
+/**
+ * Project Jarvis Agent Orchestrator.
+ *
+ * Implements:
+ * - Live IST context injection (Asia/Kolkata date/time, active semester, subjects, persistent jarvis_memories)
+ * - Strict Language Mirroring (Romanized Hinglish -> Romanized Hinglish; English -> English; Hindi -> Hindi)
+ * - Unified Cross-Provider JSON Action Protocol (```jarvis_action ... ```)
+ * - 2-turn Read loop for Room queries
+ * - Immediate Safe Write actions with inline confirmation chips
+ * - Mandatory Confirm / Cancel cards for Destructive or Bulk Overwrite actions
+ */
+class JarvisAgentRepository(
+    private val db: AppDatabase,
+    private val repository: CampusRepository,
+    private val llmClient: JarvisLlmClient = JarvisLlmClient()
+) {
+    private val istZone: ZoneId = ZoneId.of("Asia/Kolkata")
+    private val actionBlockRegex = Regex("```jarvis_action\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+
+    suspend fun handleUserMessage(
+        userPrompt: String,
+        history: List<JarvisChatMessage>,
+        vault: JarvisVaultState
+    ): JarvisTurnResponse = withContext(Dispatchers.IO) {
+        val systemPrompt = buildSystemPrompt()
+        val llmHistory = buildLlmHistory(history, userPrompt)
+
+        val firstPass = llmClient.completeWithFallback(vault, systemPrompt, llmHistory)
+        if (!firstPass.success) {
+            return@withContext JarvisTurnResponse(
+                assistantText = firstPass.errorMessage ?: "Unable to reach AI provider.",
+                providerBadge = firstPass.providerBadge,
+                isError = true
+            )
+        }
+
+        val rawReply = firstPass.content
+        val actionMatch = actionBlockRegex.find(rawReply)
+        if (actionMatch == null) {
+            return@withContext JarvisTurnResponse(
+                assistantText = rawReply.trim(),
+                providerBadge = firstPass.providerBadge
+            )
+        }
+
+        val jsonText = actionMatch.groupValues.getOrNull(1)?.trim().orEmpty()
+        val visibleTextBeforeOrAfter = rawReply.replace(actionBlockRegex, "").trim()
+
+        val actionObj = try {
+            JSONObject(jsonText)
+        } catch (_: Exception) {
+            return@withContext JarvisTurnResponse(
+                assistantText = visibleTextBeforeOrAfter.ifBlank { rawReply.trim() },
+                providerBadge = firstPass.providerBadge
+            )
+        }
+
+        val actionName = actionObj.optString("action", "").trim().lowercase()
+        val params = actionObj.optJSONObject("params") ?: JSONObject()
+
+        return@withContext when (actionName) {
+            // --- READ ACTIONS (2-Turn Tool Loop) ---
+            "get_today_schedule",
+            "get_attendance_summary",
+            "get_habits_and_todos",
+            "get_time_audit",
+            "get_upcoming_exams" -> {
+                val toolPayload = executeReadAction(actionName, params)
+                val secondPassHistory = llmHistory + listOf(
+                    JarvisLlmMessage("assistant", rawReply),
+                    JarvisLlmMessage(
+                        "user",
+                        "[CALIPER_TOOL_RESULT action=\"$actionName\"]\n$toolPayload\n[/CALIPER_TOOL_RESULT]\nNow give the user a clear, direct, concise answer based ONLY on this live data. Do NOT output another jarvis_action block unless another write is explicitly needed. Strictly mirror the user's language."
+                    )
+                )
+                val secondPass = llmClient.completeWithFallback(vault, systemPrompt, secondPassHistory)
+                if (secondPass.success) {
+                    val cleaned = secondPass.content.replace(actionBlockRegex, "").trim()
+                    JarvisTurnResponse(
+                        assistantText = cleaned.ifBlank { visibleTextBeforeOrAfter.ifBlank { "Done." } },
+                        providerBadge = secondPass.providerBadge ?: firstPass.providerBadge
+                    )
+                } else {
+                    JarvisTurnResponse(
+                        assistantText = formatFallbackReadSummary(actionName, toolPayload),
+                        providerBadge = firstPass.providerBadge
+                    )
+                }
+            }
+
+            // --- WRITE & CONFIRM-GUARDED ACTIONS ---
+            "mark_today_attendance" -> handleMarkAttendanceAction(params, visibleTextBeforeOrAfter, firstPass.providerBadge)
+            "add_todo" -> handleAddTodoAction(params, visibleTextBeforeOrAfter, firstPass.providerBadge)
+            "add_habit" -> handleAddHabitAction(params, visibleTextBeforeOrAfter, firstPass.providerBadge)
+            "toggle_habit_today" -> handleToggleHabitTodayAction(params, visibleTextBeforeOrAfter, firstPass.providerBadge)
+            "log_time_block" -> handleLogTimeBlockAction(params, visibleTextBeforeOrAfter, firstPass.providerBadge)
+            "save_memory" -> handleSaveMemoryAction(params, visibleTextBeforeOrAfter, firstPass.providerBadge)
+            "delete_memory" -> handleDeleteMemoryRequest(params, visibleTextBeforeOrAfter, firstPass.providerBadge)
+            else -> JarvisTurnResponse(
+                assistantText = visibleTextBeforeOrAfter.ifBlank { rawReply.trim() },
+                providerBadge = firstPass.providerBadge
+            )
+        }
+    }
+
+    /**
+     * Executes a destructive or bulk-overwrite action after the user explicitly taps "Confirm" in chat.
+     */
+    suspend fun executeConfirmedAction(pending: PendingJarvisAction): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val params = JSONObject(pending.paramsJson)
+            when (pending.action) {
+                "delete_memory" -> {
+                    val id = params.optLong("id", -1L)
+                    val keyword = params.optString("keyword", "").trim()
+                    val memories = repository.getAllJarvisMemoriesDirect()
+                    val targets = when {
+                        id > 0L -> memories.filter { it.id == id }
+                        keyword.isNotBlank() -> memories.filter {
+                            it.content.contains(keyword, ignoreCase = true) ||
+                                it.category.contains(keyword, ignoreCase = true)
+                        }
+                        else -> emptyList()
+                    }
+                    if (targets.isEmpty()) {
+                        return@withContext false to "No matching memory found to delete."
+                    }
+                    targets.forEach { repository.deleteJarvisMemory(it.id) }
+                    true to "Deleted ${targets.size} memory record${if (targets.size == 1) "" else "s"}."
+                }
+
+                "mark_today_attendance" -> {
+                    val outcome = performAttendanceWrite(params)
+                    true to outcome
+                }
+
+                else -> false to "Unknown action: ${pending.action}"
+            }
+        } catch (e: Exception) {
+            false to (e.localizedMessage ?: "Failed to execute action.")
+        }
+    }
+
+    private suspend fun buildSystemPrompt(): String {
+        val nowIst = ZonedDateTime.now(istZone)
+        val todayStr = nowIst.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val timeStr = nowIst.format(DateTimeFormatter.ofPattern("hh:mm a (HH:mm)"))
+        val dayName = nowIst.dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() }
+
+        val activeSem = db.semesterDao().getActiveSemester().first()
+        val semId = activeSem?.id ?: 1L
+        val subjects = repository.allSubjects.first().filter { it.semesterId == semId }
+        val memories = repository.getAllJarvisMemoriesDirect()
+
+        val subjectsHeader = if (subjects.isEmpty()) {
+            "None configured"
+        } else {
+            subjects.joinToString("; ") { "${it.code}: ${it.name}" }
+        }
+
+        val memoriesHeader = if (memories.isEmpty()) {
+            "None saved yet"
+        } else {
+            memories.take(25).joinToString("\n") { "- [#${it.id} ${it.category}] ${it.content}" }
+        }
+
+        return """
+You are Jarvis, the personal intelligent assistant built directly into the Caliper student productivity & attendance app (IERT Prayagraj).
+
+LIVE CONTEXT (IST / Asia/Kolkata):
+- Date: $todayStr ($dayName)
+- Time: $timeStr
+- Active Semester: ${activeSem?.name ?: "Default"} (${activeSem?.startDate ?: "?"} to ${activeSem?.endDate ?: "?"})
+- Subjects: $subjectsHeader
+- Saved User Memories:
+$memoriesHeader
+
+CRITICAL BEHAVIOR RULES:
+1. LANGUAGE MIRRORING (STRICT):
+   - If the user writes in Romanized Hinglish (e.g., "Aaj ki classes batao", "mera bunk status kya hai"), reply strictly in natural Romanized Hinglish.
+   - If the user writes in English, reply strictly in crisp English.
+   - If the user writes in Devanagari Hindi (हिंदी), reply strictly in Devanagari Hindi.
+2. TONE & LENGTH:
+   - Direct, practical, calm, concise (2-5 short sentences or tight bullets). No fluff, no markdown tables.
+3. GENERAL Q&A:
+   - For engineering, coding, study, math, or general questions, answer directly WITHOUT any `jarvis_action` block.
+4. APP ACTIONS (UNIFIED JSON PROTOCOL):
+   - When the user asks about live Caliper data OR asks you to log/mark/add/remember/delete something inside Caliper, emit EXACTLY ONE fenced block:
+```jarvis_action
+{"action":"<action_name>","params":{...}}
+```
+   - Supported READ actions (emit ONLY the block or a brief 3-word intro; you will immediately receive the live JSON result):
+     * `get_today_schedule`: params `{"date":"$todayStr"}` (optional date YYYY-MM-DD)
+     * `get_attendance_summary`: params `{}` (returns all subject percentages, safe bunk margins, and classes needed for 75%)
+     * `get_habits_and_todos`: params `{"date":"$todayStr"}`
+     * `get_time_audit`: params `{"days":7}` (1 for today, 7 for weekly audit)
+     * `get_upcoming_exams`: params `{}`
+   - Supported WRITE actions:
+     * `mark_today_attendance`: params `{"scope":"single"|"all","subjectQuery":"code or name if single","status":"attended"|"bunked"|"cancelled_by_faculty"|"college_off","date":"$todayStr"}`
+     * `add_todo`: params `{"title":"...","date":"$todayStr","time":"18:30 (optional HH:mm)","subjectCode":"optional","category":"STUDY|COLLEGE|ROOM|HEALTH|GENERAL"}`
+     * `add_habit`: params `{"title":"...","daysOfWeek":"1,2,3,4,5,6,7","isAlternateDay":false,"category":"STUDY|COLLEGE|ROOM|HEALTH|GENERAL"}`
+     * `toggle_habit_today`: params `{"habitQuery":"habit title","completed":true}`
+     * `log_time_block`: params `{"date":"$todayStr","startMinute":840,"endMinute":900,"durationMinutes":60,"title":"Self Study","bucket":"SELF_STUDY|SKILLS|ROOM|TIMEPASS"}` (if user says "log 1h study", omit startMinute/endMinute and pass durationMinutes so the app ends at current IST time)
+     * `save_memory`: params `{"category":"PREFERENCE|GOAL|ROUTINE|ACADEMIC","content":"short clear fact"}` (use when user asks you to remember a preference, goal, routine, or academic detail)
+     * `delete_memory`: params `{"id":0,"keyword":"..."}` (triggers user confirmation before deleting)
+""".trimIndent()
+    }
+
+    private fun buildLlmHistory(
+        history: List<JarvisChatMessage>,
+        latestUserPrompt: String
+    ): List<JarvisLlmMessage> {
+        val recent = history
+            .filter { !it.isError }
+            .takeLast(8)
+            .map { msg ->
+                JarvisLlmMessage(
+                    role = if (msg.isUser) "user" else "assistant",
+                    content = msg.text
+                )
+            }
+        return recent + JarvisLlmMessage("user", latestUserPrompt)
+    }
+
+    // --- READ TOOL EXECUTORS ---
+    private suspend fun executeReadAction(action: String, params: JSONObject): String {
+        val today = ZonedDateTime.now(istZone).toLocalDate()
+        val activeSem = db.semesterDao().getActiveSemester().first()
+        val semId = activeSem?.id ?: 1L
+
+        return when (action) {
+            "get_today_schedule" -> {
+                val dateStr = params.optString("date", "").ifBlank { today.toString() }
+                val targetDate = parseDateSafe(dateStr, today)
+                val dow = targetDate.dayOfWeek.value
+                val subjects = repository.allSubjects.first().filter { it.semesterId == semId }.associateBy { it.id }
+                val slots = repository.allSlots.first()
+                    .filter { it.semesterId == semId && it.dayOfWeek == dow }
+                    .filter { slot ->
+                        val fromOk = slot.effectiveFromDate == null || dateStr >= slot.effectiveFromDate
+                        val untilOk = slot.effectiveUntilDate == null || dateStr <= slot.effectiveUntilDate
+                        fromOk && untilOk
+                    }
+                    .sortedBy { it.startTime }
+                val extraSlots = repository.allExtraSlots.first()
+                    .filter { it.semesterId == semId && it.date == dateStr }
+                val logs = repository.allLogs.first().filter { it.date == dateStr && it.semesterId == semId }
+                val holidays = repository.allHolidayRanges.first().filter { dateStr in it.startDate..it.endDate }
+                val exams = repository.allExams.first().filter { it.semesterId == semId && it.date == dateStr }
+
+                JSONObject().apply {
+                    put("date", dateStr)
+                    put("dayOfWeek", targetDate.dayOfWeek.name)
+                    put("holidays", JSONArray(holidays.map { it.title }))
+                    put("exams", JSONArray(exams.map { "${it.subjectName} (${it.examType} ${it.startTime}-${it.endTime} @ ${it.room})" }))
+                    val itemsArr = JSONArray()
+                    slots.forEach { s ->
+                        val sub = subjects[s.subjectId]
+                        val log = logs.firstOrNull { it.slotId == s.id }
+                        itemsArr.put(JSONObject().apply {
+                            put("slotId", s.id)
+                            put("subject", sub?.name ?: "Subject #${s.subjectId}")
+                            put("code", sub?.code ?: "")
+                            put("time", "${s.startTime}-${s.endTime}")
+                            put("room", s.roomNo)
+                            put("status", log?.status ?: "unmarked")
+                        })
+                    }
+                    extraSlots.forEach { ex ->
+                        val sub = subjects[ex.subjectId]
+                        val log = logs.firstOrNull { it.isExtraClass && it.subjectId == ex.subjectId }
+                        itemsArr.put(JSONObject().apply {
+                            put("extra", true)
+                            put("tag", ex.tag)
+                            put("subject", sub?.name ?: "Extra Class")
+                            put("code", sub?.code ?: "")
+                            put("time", "${ex.startTime}-${ex.endTime}")
+                            put("room", ex.roomNo)
+                            put("status", log?.status ?: "unmarked")
+                        })
+                    }
+                    put("classes", itemsArr)
+                }.toString()
+            }
+
+            "get_attendance_summary" -> {
+                val subjects = repository.allSubjects.first().filter { it.semesterId == semId }
+                val logs = repository.allLogs.first().filter { it.semesterId == semId }
+                var totalAttended = 0
+                var totalConducted = 0
+                val arr = JSONArray()
+
+                subjects.forEach { sub ->
+                    val subLogs = logs.filter { it.subjectId == sub.id }
+                    val att = (subLogs.count { it.status == "attended" } + sub.reconciledAttendedOffset).coerceAtLeast(0)
+                    val bun = subLogs.count { it.status == "bunked" }
+                    val cond = (att + bun + (sub.reconciledTotalOffset - sub.reconciledAttendedOffset)).coerceAtLeast(att)
+                    totalAttended += att
+                    totalConducted += cond
+                    val pct = if (cond > 0) (att * 100.0 / cond) else 100.0
+                    val safeBunks = if (cond > 0) floor((att / 0.75) - cond).toInt().coerceAtLeast(0) else 0
+                    val classesNeeded = if (cond > 0 && pct < 75.0) ceil((0.75 * cond - att) / 0.25).toInt().coerceAtLeast(0) else 0
+
+                    arr.put(JSONObject().apply {
+                        put("code", sub.code)
+                        put("name", sub.name)
+                        put("attended", att)
+                        put("conducted", cond)
+                        put("percent", String.format("%.1f", pct))
+                        put("safeBunks", safeBunks)
+                        put("classesNeededFor75", classesNeeded)
+                    })
+                }
+                val overallPct = if (totalConducted > 0) (totalAttended * 100.0 / totalConducted) else 100.0
+                JSONObject().apply {
+                    put("overallAttended", totalAttended)
+                    put("overallConducted", totalConducted)
+                    put("overallPercent", String.format("%.1f", overallPct))
+                    put("thresholdPercent", 75)
+                    put("subjects", arr)
+                }.toString()
+            }
+
+            "get_habits_and_todos" -> {
+                val dateStr = params.optString("date", "").ifBlank { today.toString() }
+                val targetDate = parseDateSafe(dateStr, today)
+                val habits = repository.allHabits.first().filter { !it.isArchived }
+                val habitLogs = repository.allHabitLogs.first().filter { it.date == dateStr }
+                val completedHabitIds = habitLogs.map { it.habitId }.toSet()
+                val todos = repository.allTodoTasks.first().filter { it.semesterId == semId }
+
+                val habitsArr = JSONArray()
+                habits.forEach { h ->
+                    val isScheduled = isHabitDueOn(h, targetDate)
+                    habitsArr.put(JSONObject().apply {
+                        put("title", h.title)
+                        put("category", h.category)
+                        put("scheduledToday", isScheduled)
+                        put("completedToday", h.id in completedHabitIds)
+                    })
+                }
+                val pendingTodos = todos.filter { !it.isCompleted }.take(15)
+                val todosArr = JSONArray()
+                pendingTodos.forEach { t ->
+                    todosArr.put(JSONObject().apply {
+                        put("title", t.title)
+                        put("category", t.category)
+                        put("scheduledDate", t.scheduledDate ?: "anytime")
+                    })
+                }
+                JSONObject().apply {
+                    put("date", dateStr)
+                    put("habits", habitsArr)
+                    put("pendingTodos", todosArr)
+                    put("completedTodoCount", todos.count { it.isCompleted })
+                }.toString()
+            }
+
+            "get_time_audit" -> {
+                val days = params.optInt("days", 7).coerceIn(1, 30)
+                val startDate = today.minusDays((days - 1).toLong())
+                val blocks = repository.allTimeBlocks.first().filter {
+                    val d = parseDateSafe(it.date, today)
+                    !d.isBefore(startDate) && !d.isAfter(today)
+                }
+                val byBucket = mutableMapOf<String, Int>()
+                blocks.forEach { b ->
+                    val mins = (b.endMinute - b.startMinute).coerceAtLeast(0)
+                    byBucket[b.bucket] = (byBucket[b.bucket] ?: 0) + mins
+                }
+                val totalLoggedMins = byBucket.values.sum()
+                val productiveMins = (byBucket["SELF_STUDY"] ?: 0) + (byBucket["SKILLS"] ?: 0)
+                val leakMins = byBucket["TIMEPASS"] ?: 0
+                val productivePct = if (totalLoggedMins > 0) (productiveMins * 100 / totalLoggedMins) else 0
+
+                JSONObject().apply {
+                    put("rangeDays", days)
+                    put("startDate", startDate.toString())
+                    put("endDate", today.toString())
+                    put("totalLoggedMinutes", totalLoggedMins)
+                    put("selfStudyMinutes", byBucket["SELF_STUDY"] ?: 0)
+                    put("skillsMinutes", byBucket["SKILLS"] ?: 0)
+                    put("roomMinutes", byBucket["ROOM"] ?: 0)
+                    put("timepassMinutes", leakMins)
+                    put("productivePercent", productivePct)
+                    put("blocksLogged", blocks.size)
+                }.toString()
+            }
+
+            "get_upcoming_exams" -> {
+                val exams = repository.allExams.first()
+                    .filter { it.semesterId == semId && it.date >= today.toString() }
+                    .sortedBy { it.date }
+                val arr = JSONArray()
+                exams.forEach { ex ->
+                    arr.put(JSONObject().apply {
+                        put("date", ex.date)
+                        put("subject", ex.subjectName)
+                        put("type", ex.examType)
+                        put("time", "${ex.startTime}-${ex.endTime}")
+                        put("room", ex.room)
+                    })
+                }
+                JSONObject().apply {
+                    put("today", today.toString())
+                    put("upcomingCount", exams.size)
+                    put("exams", arr)
+                }.toString()
+            }
+
+            else -> "{}"
+        }
+    }
+
+    // --- WRITE & CONFIRM-GUARDED ACTION HANDLERS ---
+    private suspend fun handleMarkAttendanceAction(
+        params: JSONObject,
+        assistantNote: String,
+        providerBadge: String?
+    ): JarvisTurnResponse {
+        val todayStr = ZonedDateTime.now(istZone).toLocalDate().toString()
+        val dateStr = params.optString("date", "").ifBlank { todayStr }
+        val scope = params.optString("scope", "single").lowercase()
+        val status = normalizeAttendanceStatus(params.optString("status", "attended"))
+        val subjectQuery = params.optString("subjectQuery", "").trim()
+
+        val activeSemId = db.semesterDao().getActiveSemester().first()?.id ?: 1L
+        val existingLogsOnDate = repository.allLogs.first().filter { it.date == dateStr && it.semesterId == activeSemId }
+        val isPastDate = dateStr != todayStr
+        val isBulk = scope == "all" || subjectQuery.isBlank()
+        val wouldOverwrite = if (isBulk) {
+            existingLogsOnDate.isNotEmpty()
+        } else {
+            val matchedSub = findSubjectMatch(subjectQuery, activeSemId)
+            matchedSub != null && existingLogsOnDate.any { it.subjectId == matchedSub.id }
+        }
+
+        // Guard destructive / bulk / overwrite attendance modifications behind Confirm / Cancel
+        if (isBulk || isPastDate || wouldOverwrite) {
+            val labelStatus = prettyStatus(status)
+            val summary = if (isBulk) {
+                "Mark ALL classes on $dateStr as $labelStatus${if (existingLogsOnDate.isNotEmpty()) " (overwrites ${existingLogsOnDate.size} existing log(s))" else ""}."
+            } else {
+                "Update $subjectQuery on $dateStr to $labelStatus (overwrites existing entry)."
+            }
+            val pending = PendingJarvisAction(
+                id = UUID.randomUUID().toString(),
+                action = "mark_today_attendance",
+                title = "Confirm Attendance Update",
+                summary = summary,
+                paramsJson = params.apply {
+                    put("date", dateStr)
+                    put("scope", if (isBulk) "all" else "single")
+                    put("status", status)
+                }.toString()
+            )
+            return JarvisTurnResponse(
+                assistantText = assistantNote.ifBlank { "Please confirm this attendance update before I write it." },
+                providerBadge = providerBadge,
+                pendingAction = pending
+            )
+        }
+
+        // Safe single unmarked today attendance write -> execute immediately
+        val chip = performAttendanceWrite(params.apply {
+            put("date", dateStr)
+            put("scope", "single")
+            put("status", status)
+        })
+        return JarvisTurnResponse(
+            assistantText = assistantNote.ifBlank { chip },
+            providerBadge = providerBadge,
+            confirmationChip = chip
+        )
+    }
+
+    private suspend fun performAttendanceWrite(params: JSONObject): String {
+        val today = ZonedDateTime.now(istZone).toLocalDate()
+        val dateStr = params.optString("date", "").ifBlank { today.toString() }
+        val targetDate = parseDateSafe(dateStr, today)
+        val scope = params.optString("scope", "single").lowercase()
+        val status = normalizeAttendanceStatus(params.optString("status", "attended"))
+        val subjectQuery = params.optString("subjectQuery", "").trim()
+        val activeSemId = db.semesterDao().getActiveSemester().first()?.id ?: 1L
+
+        val dow = targetDate.dayOfWeek.value
+        val daySlots = repository.allSlots.first()
+            .filter { it.semesterId == activeSemId && it.dayOfWeek == dow }
+            .filter { slot ->
+                val fromOk = slot.effectiveFromDate == null || dateStr >= slot.effectiveFromDate
+                val untilOk = slot.effectiveUntilDate == null || dateStr <= slot.effectiveUntilDate
+                fromOk && untilOk
+            }
+
+        if (status == "college_off" && scope == "all") {
+            repository.markMassBunkOrOff(dateStr, daySlots, "college_holiday", semesterId = activeSemId)
+            return "Marked $dateStr as College Off (${daySlots.size} slots)"
+        }
+
+        if (scope == "all" || subjectQuery.isBlank()) {
+            if (daySlots.isEmpty()) {
+                return "No scheduled classes found for $dateStr."
+            }
+            daySlots.forEach { slot ->
+                repository.setSlotAttendance(
+                    date = dateStr,
+                    slotId = slot.id,
+                    subjectId = slot.subjectId,
+                    status = status,
+                    semesterId = activeSemId
+                )
+            }
+            return "Marked ${daySlots.size} classes on $dateStr as ${prettyStatus(status)}"
+        } else {
+            val matchedSubject = findSubjectMatch(subjectQuery, activeSemId)
+                ?: return "Couldn't find a subject matching \"$subjectQuery\"."
+            val matchingSlots = daySlots.filter { it.subjectId == matchedSubject.id }
+            if (matchingSlots.isNotEmpty()) {
+                matchingSlots.forEach { slot ->
+                    repository.setSlotAttendance(
+                        date = dateStr,
+                        slotId = slot.id,
+                        subjectId = matchedSubject.id,
+                        status = status,
+                        semesterId = activeSemId
+                    )
+                }
+            } else {
+                repository.setSlotAttendance(
+                    date = dateStr,
+                    slotId = null,
+                    subjectId = matchedSubject.id,
+                    status = status,
+                    isExtraClass = true,
+                    notes = "Logged via Jarvis",
+                    semesterId = activeSemId
+                )
+            }
+            return "${matchedSubject.code.ifBlank { matchedSubject.name }} marked ${prettyStatus(status)} ($dateStr)"
+        }
+    }
+
+    private suspend fun handleAddTodoAction(
+        params: JSONObject,
+        assistantNote: String,
+        providerBadge: String?
+    ): JarvisTurnResponse {
+        val today = ZonedDateTime.now(istZone).toLocalDate()
+        val title = params.optString("title", "").trim()
+        if (title.isBlank()) {
+            return JarvisTurnResponse("Please tell me the task title to add.", providerBadge)
+        }
+        val dateStr = params.optString("date", "").ifBlank { today.toString() }
+        val targetDate = parseDateSafe(dateStr, today)
+        val timeStr = params.optString("time", "").trim()
+        val parsedTime = parseTimeSafe(timeStr)
+        val dueMillis = LocalDateTime.of(targetDate, parsedTime ?: LocalTime.of(23, 59))
+            .atZone(istZone)
+            .toInstant()
+            .toEpochMilli()
+
+        val activeSemId = db.semesterDao().getActiveSemester().first()?.id ?: 1L
+        val subjectCode = params.optString("subjectCode", "").trim()
+        val subject = if (subjectCode.isNotBlank()) findSubjectMatch(subjectCode, activeSemId) else null
+        val category = params.optString("category", "GENERAL").uppercase().let {
+            if (it in listOf("STUDY", "COLLEGE", "ROOM", "HEALTH", "GENERAL")) it else "GENERAL"
+        }
+
+        repository.addTodoTask(
+            TodoTaskEntity(
+                title = title,
+                subjectId = subject?.id,
+                dueDateTimeMillis = dueMillis,
+                isCompleted = false,
+                semesterId = activeSemId,
+                category = category,
+                scheduledDate = dateStr,
+                hasExplicitTime = parsedTime != null
+            )
+        )
+        val chip = "Added Task: $title ($dateStr${if (parsedTime != null) " • $timeStr" else ""})"
+        return JarvisTurnResponse(
+            assistantText = assistantNote.ifBlank { "Task added to your Focus list." },
+            providerBadge = providerBadge,
+            confirmationChip = chip
+        )
+    }
+
+    private suspend fun handleAddHabitAction(
+        params: JSONObject,
+        assistantNote: String,
+        providerBadge: String?
+    ): JarvisTurnResponse {
+        val todayStr = ZonedDateTime.now(istZone).toLocalDate().toString()
+        val title = params.optString("title", "").trim()
+        if (title.isBlank()) {
+            return JarvisTurnResponse("Please tell me the habit name to create.", providerBadge)
+        }
+        val isAlt = params.optBoolean("isAlternateDay", false)
+        val daysCsv = params.optString("daysOfWeek", "1,2,3,4,5,6,7").ifBlank { "1,2,3,4,5,6,7" }
+        val category = params.optString("category", "GENERAL").uppercase().let {
+            if (it in listOf("STUDY", "COLLEGE", "ROOM", "HEALTH", "GENERAL")) it else "GENERAL"
+        }
+        repository.addHabit(
+            HabitEntity(
+                title = title,
+                category = category,
+                daysOfWeekCsv = daysCsv,
+                isAlternateDay = isAlt,
+                anchorDate = todayStr
+            )
+        )
+        val freqLabel = if (isAlt) "Alternate Days" else if (daysCsv == "1,2,3,4,5,6,7") "Daily" else "Custom Days"
+        val chip = "Created Habit: $title ($freqLabel)"
+        return JarvisTurnResponse(
+            assistantText = assistantNote.ifBlank { "Habit added to Focus." },
+            providerBadge = providerBadge,
+            confirmationChip = chip
+        )
+    }
+
+    private suspend fun handleToggleHabitTodayAction(
+        params: JSONObject,
+        assistantNote: String,
+        providerBadge: String?
+    ): JarvisTurnResponse {
+        val today = ZonedDateTime.now(istZone).toLocalDate()
+        val query = params.optString("habitQuery", "").trim()
+        val completed = params.optBoolean("completed", true)
+        val habits = repository.allHabits.first().filter { !it.isArchived }
+        val match = habits.firstOrNull { it.title.equals(query, ignoreCase = true) }
+            ?: habits.firstOrNull { it.title.contains(query, ignoreCase = true) || query.contains(it.title, ignoreCase = true) }
+
+        if (match == null) {
+            return JarvisTurnResponse(
+                assistantText = "I couldn't find an active habit matching \"$query\".",
+                providerBadge = providerBadge
+            )
+        }
+        val isBonus = completed && !isHabitDueOn(match, today)
+        repository.setHabitCompletedForDate(match.id, today.toString(), completed, isBonus)
+        val chip = if (completed) "Completed Habit: ${match.title}" else "Unchecked Habit: ${match.title}"
+        return JarvisTurnResponse(
+            assistantText = assistantNote.ifBlank { chip },
+            providerBadge = providerBadge,
+            confirmationChip = chip
+        )
+    }
+
+    private suspend fun handleLogTimeBlockAction(
+        params: JSONObject,
+        assistantNote: String,
+        providerBadge: String?
+    ): JarvisTurnResponse {
+        val nowIst = ZonedDateTime.now(istZone)
+        val todayStr = nowIst.toLocalDate().toString()
+        val dateStr = params.optString("date", "").ifBlank { todayStr }
+        val title = params.optString("title", "Focus Session").trim().ifBlank { "Focus Session" }
+        val bucket = params.optString("bucket", "SELF_STUDY").uppercase().let {
+            if (it in listOf("SELF_STUDY", "SKILLS", "ROOM", "TIMEPASS")) it else "SELF_STUDY"
+        }
+
+        val nowMin = (nowIst.hour * 60 + nowIst.minute).coerceIn(15, 1440)
+        val duration = params.optInt("durationMinutes", 60).coerceIn(10, 720)
+        val hasExplicitRange = params.has("startMinute") && params.has("endMinute") &&
+            params.optInt("endMinute", -1) > params.optInt("startMinute", -1)
+
+        val startMin: Int
+        val endMin: Int
+        if (hasExplicitRange) {
+            startMin = params.optInt("startMinute").coerceIn(0, 1435)
+            endMin = params.optInt("endMinute").coerceIn(startMin + 5, 1440)
+        } else {
+            endMin = nowMin
+            startMin = (endMin - duration).coerceAtLeast(0)
+        }
+
+        repository.addTimeBlock(
+            TimeBlockEntity(
+                date = dateStr,
+                startMinute = startMin,
+                endMinute = endMin,
+                title = title,
+                bucket = bucket
+            )
+        )
+        val minsLogged = (endMin - startMin).coerceAtLeast(1)
+        val durLabel = if (minsLogged >= 60) {
+            val h = minsLogged / 60
+            val m = minsLogged % 60
+            if (m == 0) "${h}h" else "${h}h ${m}m"
+        } else "${minsLogged}m"
+        val chip = "Logged $durLabel • $title (${bucket.replace("_", " ")})"
+        return JarvisTurnResponse(
+            assistantText = assistantNote.ifBlank { "Logged $durLabel of $title to your timeline." },
+            providerBadge = providerBadge,
+            confirmationChip = chip
+        )
+    }
+
+    private suspend fun handleSaveMemoryAction(
+        params: JSONObject,
+        assistantNote: String,
+        providerBadge: String?
+    ): JarvisTurnResponse {
+        val category = params.optString("category", "PREFERENCE").uppercase()
+        val content = params.optString("content", "").trim()
+        if (content.isBlank()) {
+            return JarvisTurnResponse("Nothing to save to memory.", providerBadge)
+        }
+        repository.addJarvisMemory(category, content)
+        val chip = "Remembered [$category]: $content"
+        return JarvisTurnResponse(
+            assistantText = assistantNote.ifBlank { "Got it, I've saved that to my memory." },
+            providerBadge = providerBadge,
+            confirmationChip = chip
+        )
+    }
+
+    private suspend fun handleDeleteMemoryRequest(
+        params: JSONObject,
+        assistantNote: String,
+        providerBadge: String?
+    ): JarvisTurnResponse {
+        val id = params.optLong("id", -1L)
+        val keyword = params.optString("keyword", "").trim()
+        val memories = repository.getAllJarvisMemoriesDirect()
+        val matches = when {
+            id > 0L -> memories.filter { it.id == id }
+            keyword.isNotBlank() -> memories.filter {
+                it.content.contains(keyword, ignoreCase = true) ||
+                    it.category.contains(keyword, ignoreCase = true)
+            }
+            else -> emptyList()
+        }
+        if (matches.isEmpty()) {
+            return JarvisTurnResponse(
+                assistantText = "I couldn't find any saved memory matching that.",
+                providerBadge = providerBadge
+            )
+        }
+        val preview = matches.take(2).joinToString("; ") { "\"${it.content}\"" }
+        val pending = PendingJarvisAction(
+            id = UUID.randomUUID().toString(),
+            action = "delete_memory",
+            title = "Delete Saved Memory?",
+            summary = "Remove ${matches.size} memory item(s): $preview",
+            paramsJson = params.toString()
+        )
+        return JarvisTurnResponse(
+            assistantText = assistantNote.ifBlank { "Confirm below if you want me to delete this memory." },
+            providerBadge = providerBadge,
+            pendingAction = pending
+        )
+    }
+
+    // --- HELPERS ---
+    private suspend fun findSubjectMatch(query: String, semesterId: Long) =
+        repository.allSubjects.first()
+            .filter { it.semesterId == semesterId }
+            .let { subs ->
+                subs.firstOrNull { it.code.equals(query, ignoreCase = true) || it.name.equals(query, ignoreCase = true) }
+                    ?: subs.firstOrNull {
+                        it.code.contains(query, ignoreCase = true) ||
+                            it.name.contains(query, ignoreCase = true) ||
+                            query.contains(it.code, ignoreCase = true)
+                    }
+            }
+
+    private fun normalizeAttendanceStatus(raw: String): String = when (raw.trim().lowercase()) {
+        "present", "attended", "p" -> "attended"
+        "absent", "bunk", "bunked", "a" -> "bunked"
+        "cancelled", "canceled", "cancelled_by_faculty", "cancel" -> "cancelled_by_faculty"
+        "off", "holiday", "college_off" -> "college_off"
+        else -> "attended"
+    }
+
+    private fun prettyStatus(status: String): String = when (status) {
+        "attended" -> "Present"
+        "bunked" -> "Bunked"
+        "cancelled_by_faculty" -> "Cancelled"
+        "college_off" -> "College Off"
+        else -> status
+    }
+
+    private fun isHabitDueOn(habit: HabitEntity, date: LocalDate): Boolean {
+        if (habit.isAlternateDay) {
+            val anchor = parseDateSafe(habit.anchorDate, date)
+            val diff = java.time.temporal.ChronoUnit.DAYS.between(anchor, date)
+            return diff >= 0 && diff % 2L == 0L
+        }
+        val days = habit.daysOfWeekCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
+        return date.dayOfWeek.value in days
+    }
+
+    private fun parseDateSafe(raw: String, fallback: LocalDate): LocalDate = try {
+        LocalDate.parse(raw.trim())
+    } catch (_: Exception) {
+        fallback
+    }
+
+    private fun parseTimeSafe(raw: String): LocalTime? {
+        if (raw.isBlank()) return null
+        return try {
+            LocalTime.parse(raw.trim())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun formatFallbackReadSummary(action: String, jsonPayload: String): String {
+        return try {
+            val obj = JSONObject(jsonPayload)
+            when (action) {
+                "get_attendance_summary" -> "Overall Attendance: ${obj.optString("overallPercent")}% (${obj.optInt("overallAttended")}/${obj.optInt("overallConducted")})."
+                "get_today_schedule" -> {
+                    val classes = obj.optJSONArray("classes")
+                    if (classes == null || classes.length() == 0) "No classes scheduled for ${obj.optString("date")}."
+                    else "${classes.length()} class(es) scheduled on ${obj.optString("date")}."
+                }
+                "get_time_audit" -> "Logged ${obj.optInt("totalLoggedMinutes")}m over the last ${obj.optInt("rangeDays")} day(s) (${obj.optInt("productivePercent")}% productive)."
+                else -> "Fetched latest data from Caliper."
+            }
+        } catch (_: Exception) {
+            "Fetched latest data from Caliper."
+        }
+    }
+}

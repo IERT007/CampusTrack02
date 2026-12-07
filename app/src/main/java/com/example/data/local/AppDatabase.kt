@@ -30,9 +30,10 @@ import com.example.data.local.entity.*
         HabitEntity::class,
         HabitLogEntity::class,
         TimeLogEntity::class,
-        TimeBlockEntity::class
+        TimeBlockEntity::class,
+        JarvisMemoryEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -57,6 +58,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun habitLogDao(): HabitLogDao
     abstract fun timeLogDao(): TimeLogDao
     abstract fun timeBlockDao(): TimeBlockDao
+    abstract fun jarvisMemoryDao(): JarvisMemoryDao
     fun scheduleDao(): ScheduleDao = extraSlotDao()
 
     companion object {
@@ -247,6 +249,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit non-destructive migration from v11 -> v12 (Caliper v2.4.0 "Project Jarvis"):
+         * - Creates `jarvis_memories` table for persistent AI preference/goal/routine/academic learning.
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `jarvis_memories` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+            }
+        }
+
         private val seedDefaultSemesterCallback = object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -270,7 +290,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .addCallback(seedDefaultSemesterCallback)
                     .build()

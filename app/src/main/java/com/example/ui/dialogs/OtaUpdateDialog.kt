@@ -50,8 +50,8 @@ fun OtaUpdateDialog(
         onDismissRequest = {
             if (!isDownloading) viewModel.dismissUpdateDialog()
         },
-        containerColor = colors.surfaceVariant,
-        shape = RoundedCornerShape(20.dp),
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(22.dp),
         icon = {
             Box(
                 modifier = Modifier

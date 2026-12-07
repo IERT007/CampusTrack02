@@ -10,9 +10,11 @@ import com.example.data.SupabaseSession
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.*
 import com.example.data.repository.CampusRepository
+import com.example.jarvis.*
 import com.example.update.OtaCheckResult
 import com.example.update.OtaUpdateManager
 import com.example.update.ReleaseInfo
+import java.util.UUID
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -73,6 +75,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val dataStoreManager = DataStoreManager(application)
     private val supabaseSyncManager = SupabaseSyncManager(application, dataStoreManager)
     private val otaUpdateManager = OtaUpdateManager(application, dataStoreManager)
+    private val jarvisVaultStore = JarvisVaultStore(application)
+    private val jarvisLlmClient = JarvisLlmClient()
+    private val jarvisVoiceEngine = JarvisVoiceEngine(application)
+    private val jarvisAgentRepository: JarvisAgentRepository
 
     private val _selectedDate = MutableStateFlow(LocalDate.now().format(dateFormatter))
     val selectedDate: StateFlow<String> = _selectedDate.asStateFlow()
@@ -164,6 +170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val db = AppDatabase.getDatabase(application)
         repository = CampusRepository(application, db)
+        jarvisAgentRepository = JarvisAgentRepository(db, repository, jarvisLlmClient)
         _hasAutoVault.value = repository.hasAutoVault()
         com.example.audio.CaliperSoundManager.init(application)
         com.example.audio.CaliperSoundManager.isAudioEnabled = _isAudioEnabled.value
@@ -2031,5 +2038,208 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val (title, body) = com.example.notification.EodCheckInReceiver.buildEodCheckInContent(ctx)
             com.example.notification.NotificationHelper.showEodCheckInNotification(ctx, title, body)
         }
+    }
+
+    // --- v2.4.0 Project Jarvis StateFlows & Controllers ---
+    val jarvisMemories: StateFlow<List<JarvisMemoryEntity>> = repository.allJarvisMemories
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val jarvisVaultState: StateFlow<JarvisVaultState> = jarvisVaultStore.state
+
+    val isJarvisSpeaking: StateFlow<Boolean> = jarvisVoiceEngine.isSpeaking
+
+    private val _jarvisMessages = MutableStateFlow<List<JarvisChatMessage>>(emptyList())
+    val jarvisMessages: StateFlow<List<JarvisChatMessage>> = _jarvisMessages.asStateFlow()
+
+    private val _isJarvisBusy = MutableStateFlow(false)
+    val isJarvisBusy: StateFlow<Boolean> = _isJarvisBusy.asStateFlow()
+
+    private val _jarvisProviderTestStatus = MutableStateFlow<Map<JarvisProvider, ProviderTestStatus>>(emptyMap())
+    val jarvisProviderTestStatus: StateFlow<Map<JarvisProvider, ProviderTestStatus>> = _jarvisProviderTestStatus.asStateFlow()
+
+    fun sendJarvisPrompt(rawPrompt: String) {
+        val prompt = rawPrompt.trim()
+        if (prompt.isBlank() || _isJarvisBusy.value) return
+
+        val historyBefore = _jarvisMessages.value
+        val userMsg = JarvisChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = prompt
+        )
+        _jarvisMessages.value = historyBefore + userMsg
+        _isJarvisBusy.value = true
+        jarvisVoiceEngine.stop()
+
+        viewModelScope.launch {
+            try {
+                val vault = jarvisVaultStore.currentState()
+                val turn = jarvisAgentRepository.handleUserMessage(
+                    userPrompt = prompt,
+                    history = historyBefore,
+                    vault = vault
+                )
+                val botMsg = JarvisChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = turn.assistantText,
+                    providerBadge = turn.providerBadge,
+                    confirmationChip = turn.confirmationChip,
+                    pendingAction = turn.pendingAction,
+                    isError = turn.isError
+                )
+                _jarvisMessages.value = _jarvisMessages.value + botMsg
+
+                if (!turn.isError && vault.voiceReplyEnabled) {
+                    jarvisVoiceEngine.speak(turn.assistantText, vault.voiceProfile)
+                }
+            } catch (e: Exception) {
+                _jarvisMessages.value = _jarvisMessages.value + JarvisChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = e.localizedMessage ?: "Something went wrong while contacting Jarvis.",
+                    isError = true
+                )
+            } finally {
+                _isJarvisBusy.value = false
+            }
+        }
+    }
+
+    fun confirmJarvisAction(messageId: String) {
+        val target = _jarvisMessages.value.firstOrNull { it.id == messageId } ?: return
+        val pending = target.pendingAction ?: return
+        viewModelScope.launch {
+            val (ok, outcome) = jarvisAgentRepository.executeConfirmedAction(pending)
+            _jarvisMessages.value = _jarvisMessages.value.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(
+                        pendingAction = null,
+                        confirmationChip = if (ok) outcome else null,
+                        actionOutcome = if (!ok) outcome else null
+                    )
+                } else msg
+            }
+            if (ok) {
+                com.example.audio.CaliperSoundManager.playSuccess()
+                com.example.audio.CaliperHapticManager.successClick(getApplication())
+            }
+        }
+    }
+
+    fun cancelJarvisAction(messageId: String) {
+        _jarvisMessages.value = _jarvisMessages.value.map { msg ->
+            if (msg.id == messageId) {
+                msg.copy(
+                    pendingAction = null,
+                    actionOutcome = "Cancelled by user"
+                )
+            } else msg
+        }
+        com.example.audio.CaliperSoundManager.playPip()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    fun clearJarvisChat() {
+        jarvisVoiceEngine.stop()
+        _jarvisMessages.value = emptyList()
+    }
+
+    fun speakJarvisReply(text: String) {
+        jarvisVoiceEngine.speak(text, jarvisVaultStore.currentState().voiceProfile)
+    }
+
+    fun stopJarvisSpeech() {
+        jarvisVoiceEngine.stop()
+    }
+
+    fun updateJarvisProvider(
+        provider: JarvisProvider,
+        apiKey: String? = null,
+        modelId: String? = null,
+        enabled: Boolean? = null
+    ) {
+        jarvisVaultStore.updateProvider(provider, apiKey, modelId, enabled)
+    }
+
+    fun setJarvisPrimaryProvider(provider: JarvisProvider) {
+        jarvisVaultStore.setPrimaryProvider(provider)
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    fun setJarvisAutoFallback(enabled: Boolean) {
+        jarvisVaultStore.setAutoFallbackEnabled(enabled)
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    fun setJarvisVoiceProfile(profile: JarvisVoiceProfile) {
+        jarvisVaultStore.setVoiceProfile(profile)
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    fun setJarvisVoiceReplyEnabled(enabled: Boolean) {
+        if (!enabled) jarvisVoiceEngine.stop()
+        jarvisVaultStore.setVoiceReplyEnabled(enabled)
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    fun setJarvisSpeechLangMode(mode: SpeechLangMode) {
+        jarvisVaultStore.setSpeechLangMode(mode)
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    fun testJarvisProvider(provider: JarvisProvider) {
+        val config = jarvisVaultStore.currentState().providers[provider] ?: return
+        _jarvisProviderTestStatus.value = _jarvisProviderTestStatus.value + (
+            provider to ProviderTestStatus(isTesting = true, success = null, message = "Testing...")
+        )
+        viewModelScope.launch {
+            val (ok, msg) = jarvisLlmClient.testProvider(config)
+            _jarvisProviderTestStatus.value = _jarvisProviderTestStatus.value + (
+                provider to ProviderTestStatus(isTesting = false, success = ok, message = msg)
+            )
+            if (ok) {
+                com.example.audio.CaliperSoundManager.playSuccess()
+                com.example.audio.CaliperHapticManager.successClick(getApplication())
+            } else {
+                com.example.audio.CaliperSoundManager.playThud()
+            }
+        }
+    }
+
+    fun addJarvisMemory(category: String, content: String) {
+        if (content.isBlank()) return
+        viewModelScope.launch {
+            repository.addJarvisMemory(category, content)
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    fun updateJarvisMemory(memory: JarvisMemoryEntity) {
+        if (memory.content.isBlank()) return
+        viewModelScope.launch {
+            repository.updateJarvisMemory(memory)
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    fun deleteJarvisMemory(id: Long) {
+        viewModelScope.launch {
+            repository.deleteJarvisMemory(id)
+            com.example.audio.CaliperSoundManager.playThud()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        jarvisVoiceEngine.release()
     }
 }
