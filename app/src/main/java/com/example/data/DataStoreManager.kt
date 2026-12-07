@@ -3,7 +3,9 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -29,6 +31,11 @@ class DataStoreManager(private val context: Context) {
         val KEY_THEME_PRESET = stringPreferencesKey("key_theme_preset")
         val KEY_THEME_MODE = stringPreferencesKey("key_theme_mode")
 
+        // v2.3.0 Daily Study Goal & End-of-Day Check-In Preferences
+        val KEY_DAILY_STUDY_GOAL_MINUTES = intPreferencesKey("key_daily_study_goal_minutes")
+        val KEY_EOD_REMINDER_ENABLED = booleanPreferencesKey("key_eod_reminder_enabled")
+        val KEY_EOD_REMINDER_TIME = stringPreferencesKey("key_eod_reminder_time")
+
         // Supabase Cloud Sync Session Keys
         val KEY_SUPABASE_ACCESS_TOKEN = stringPreferencesKey("key_supabase_access_token")
         val KEY_SUPABASE_REFRESH_TOKEN = stringPreferencesKey("key_supabase_refresh_token")
@@ -43,6 +50,9 @@ class DataStoreManager(private val context: Context) {
         const val DEFAULT_END_DATE = "2026-12-15"
         const val DEFAULT_THEME_PRESET = "obsidian_ice"
         const val DEFAULT_THEME_MODE = "dark"
+        const val DEFAULT_DAILY_STUDY_GOAL_MINUTES = 180 // 3.0 hours
+        const val DEFAULT_EOD_REMINDER_ENABLED = true
+        const val DEFAULT_EOD_REMINDER_TIME = "22:00"
     }
 
     val semesterStartDateFlow: Flow<String> = context.dataStore.data.map { preferences ->
@@ -59,6 +69,18 @@ class DataStoreManager(private val context: Context) {
 
     val themeModeFlow: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[KEY_THEME_MODE] ?: DEFAULT_THEME_MODE
+    }
+
+    val dailyStudyGoalMinutesFlow: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[KEY_DAILY_STUDY_GOAL_MINUTES] ?: DEFAULT_DAILY_STUDY_GOAL_MINUTES).coerceIn(60, 480)
+    }
+
+    val eodReminderEnabledFlow: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[KEY_EOD_REMINDER_ENABLED] ?: DEFAULT_EOD_REMINDER_ENABLED
+    }
+
+    val eodReminderTimeFlow: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[KEY_EOD_REMINDER_TIME]?.takeIf { it.contains(":") } ?: DEFAULT_EOD_REMINDER_TIME
     }
 
     val supabaseSessionFlow: Flow<SupabaseSession?> = context.dataStore.data.map { prefs ->
@@ -90,6 +112,12 @@ class DataStoreManager(private val context: Context) {
 
     suspend fun getOtaLastCheckMillisDirect(): Long = otaLastCheckMillisFlow.first()
 
+    suspend fun getDailyStudyGoalMinutesDirect(): Int = dailyStudyGoalMinutesFlow.first()
+
+    suspend fun getEodReminderEnabledDirect(): Boolean = eodReminderEnabledFlow.first()
+
+    suspend fun getEodReminderTimeDirect(): String = eodReminderTimeFlow.first()
+
     suspend fun setSemesterDates(startDate: String, endDate: String) {
         context.dataStore.edit { preferences ->
             preferences[KEY_SEMESTER_START_DATE] = startDate
@@ -118,6 +146,26 @@ class DataStoreManager(private val context: Context) {
     suspend fun setThemeMode(modeKey: String) {
         context.dataStore.edit { preferences ->
             preferences[KEY_THEME_MODE] = modeKey
+        }
+    }
+
+    suspend fun setDailyStudyGoalMinutes(minutes: Int) {
+        val clamped = ((minutes.coerceIn(60, 480) + 15) / 30) * 30
+        context.dataStore.edit { preferences ->
+            preferences[KEY_DAILY_STUDY_GOAL_MINUTES] = clamped.coerceIn(60, 480)
+        }
+    }
+
+    suspend fun setEodReminderEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[KEY_EOD_REMINDER_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setEodReminderTime(hhmm: String) {
+        val clean = hhmm.trim().takeIf { it.matches(Regex("^\\d{2}:\\d{2}$")) } ?: DEFAULT_EOD_REMINDER_TIME
+        context.dataStore.edit { preferences ->
+            preferences[KEY_EOD_REMINDER_TIME] = clean
         }
     }
 

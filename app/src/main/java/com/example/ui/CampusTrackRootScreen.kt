@@ -34,9 +34,15 @@ typealias DashboardTab = AppTab
 
 @Composable
 fun CampusTrackRootScreen(
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    pendingTargetTab: AppTab? = null,
+    onConsumeTargetTab: () -> Unit = {}
 ) {
-    MainScaffold(viewModel = viewModel)
+    MainScaffold(
+        viewModel = viewModel,
+        pendingTargetTab = pendingTargetTab,
+        onConsumeTargetTab = onConsumeTargetTab
+    )
 }
 
 @Composable

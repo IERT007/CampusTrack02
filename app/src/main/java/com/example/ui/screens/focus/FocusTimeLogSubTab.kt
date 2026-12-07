@@ -13,9 +13,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +40,8 @@ import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.AttendanceLogEntity
 import com.example.data.local.entity.ExtraSlotEntity
+import com.example.data.local.entity.HabitEntity
+import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TimeBlockEntity
@@ -65,6 +71,10 @@ fun FocusTimeLogSubTab(
     overrides: List<RescheduleOverrideEntity>,
     subjects: List<SubjectEntity>,
     timeBlocks: List<TimeBlockEntity>,
+    habits: List<HabitEntity> = emptyList(),
+    habitLogs: List<HabitLogEntity> = emptyList(),
+    dailyStudyGoalMinutes: Int = 180,
+    onUpdateDailyStudyGoal: (Int) -> Unit = {},
     onSaveTimeBlock: (date: String, startMinute: Int, endMinute: Int, title: String, bucket: String, existingId: Long) -> Unit,
     onDeleteTimeBlock: (blockId: Long) -> Unit,
     modifier: Modifier = Modifier
@@ -95,6 +105,20 @@ fun FocusTimeLogSubTab(
         )
     }
 
+    val weeklyInsights = remember(today, attendanceLogs, regularSlots, extraSlots, overrides, timeBlocks, habits, habitLogs, dailyStudyGoalMinutes) {
+        FocusLogic.computeSevenDayInsights(
+            endDate = today,
+            logs = attendanceLogs,
+            regularSlots = regularSlots,
+            extraSlots = extraSlots,
+            overrides = overrides,
+            timeBlocks = timeBlocks,
+            habits = habits,
+            habitLogs = habitLogs,
+            dailyStudyGoalMinutes = dailyStudyGoalMinutes
+        )
+    }
+
     val timelineRows = remember(selectedDateStr, attendanceLogs, regularSlots, extraSlots, overrides, subjects, timeBlocks) {
         FocusLogic.buildTimelineRows(
             dateStr = selectedDateStr,
@@ -111,6 +135,7 @@ fun FocusTimeLogSubTab(
     var editingBlock by remember { mutableStateOf<TimeBlockEntity?>(null) }
     var prefillStart by remember { mutableStateOf<Int?>(null) }
     var prefillEnd by remember { mutableStateOf<Int?>(null) }
+    var showGoalDialog by remember { mutableStateOf(false) }
 
     val collegeColor = colors.primaryAccent
     val studyColor = colors.safeGreen
@@ -118,7 +143,9 @@ fun FocusTimeLogSubTab(
     val roomColor = colors.offSlate
     val leakColor = colors.dangerRed
 
-    val encouragementText = remember(summary) { FocusLogic.buildEncouragementMessage(summary) }
+    val encouragementText = remember(summary, dailyStudyGoalMinutes) {
+        FocusLogic.buildEncouragementMessage(summary, dailyStudyGoalMinutes)
+    }
 
     LazyColumn(
         modifier = modifier
@@ -193,6 +220,61 @@ fun FocusTimeLogSubTab(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = "Next Day",
                         tint = if (isToday) colors.textMuted.copy(alpha = 0.4f) else colors.textPrimary
+                    )
+                }
+            }
+        }
+
+        // 1B. Compact 7-Day Study Goal & Weekly Summary Pill (tappable to edit goal)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(14.dp))
+                    .clickable {
+                        CaliperSoundManager.playSnap(view)
+                        CaliperHapticManager.tick(context)
+                        showGoalDialog = true
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("timelog_study_goal_pill"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.TrackChanges,
+                        contentDescription = "Daily Study Goal",
+                        tint = colors.primaryAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Goal: ${FocusLogic.formatHoursDecimal(dailyStudyGoalMinutes)}/day • 7d Avg: ${FocusLogic.formatHoursDecimal(weeklyInsights.avgStudyMinutesPerDay)}",
+                        color = colors.textPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.primaryAccent.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "Adjust",
+                        color = colors.primaryAccent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -507,6 +589,122 @@ fun FocusTimeLogSubTab(
                 onSaveTimeBlock(selectedDateStr, startMin, endMin, title, bucket, existingId)
             },
             onDelete = { id -> onDeleteTimeBlock(id) }
+        )
+    }
+
+    if (showGoalDialog) {
+        var draftGoalMins by remember(dailyStudyGoalMinutes) { mutableStateOf(dailyStudyGoalMinutes) }
+        AlertDialog(
+            onDismissRequest = { showGoalDialog = false },
+            containerColor = colors.surfaceVariant,
+            title = {
+                Text(
+                    text = "Daily Study Goal",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Target combined Self-Study + Skills duration per day. Used in Audit Calendar and 7-Day Insights.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (draftGoalMins > 60) {
+                                    CaliperSoundManager.playSnap(view)
+                                    draftGoalMins = (draftGoalMins - 30).coerceAtLeast(60)
+                                }
+                            },
+                            enabled = draftGoalMins > 60
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RemoveCircleOutline,
+                                contentDescription = "Decrease 30 minutes",
+                                tint = if (draftGoalMins > 60) colors.primaryAccent else colors.textMuted
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = FocusLogic.formatHoursDecimal(draftGoalMins),
+                            color = colors.textPrimary,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        IconButton(
+                            onClick = {
+                                if (draftGoalMins < 480) {
+                                    CaliperSoundManager.playSnap(view)
+                                    draftGoalMins = (draftGoalMins + 30).coerceAtMost(480)
+                                }
+                            },
+                            enabled = draftGoalMins < 480
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddCircleOutline,
+                                contentDescription = "Increase 30 minutes",
+                                tint = if (draftGoalMins < 480) colors.primaryAccent else colors.textMuted
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(120, 180, 240, 360).forEach { preset ->
+                            val selected = draftGoalMins == preset
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) colors.primaryAccent else colors.surface)
+                                    .clickable {
+                                        CaliperSoundManager.playSnap(view)
+                                        draftGoalMins = preset
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = FocusLogic.formatHoursDecimal(preset),
+                                    color = if (selected) colors.onPrimaryAccent else colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateDailyStudyGoal(draftGoalMins)
+                        showGoalDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primaryAccent,
+                        contentColor = colors.onPrimaryAccent
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Save Goal", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGoalDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
         )
     }
 }

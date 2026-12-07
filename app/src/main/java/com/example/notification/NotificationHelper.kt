@@ -22,13 +22,20 @@ object NotificationHelper {
     const val CHANNEL_LECTURES = "campus_lectures"
     const val CHANNEL_BRIEFING = "campus_briefing"
     const val CHANNEL_DEADLINES = "campus_deadlines"
+    const val CHANNEL_CHECKIN = "campus_eod_checkin"
 
     const val ACTION_MORNING_BRIEFING = "com.example.campustrack.ACTION_MORNING_BRIEFING"
     const val ACTION_PRE_LECTURE = "com.example.campustrack.ACTION_PRE_LECTURE"
+    const val ACTION_EOD_CHECKIN = "com.example.campustrack.ACTION_EOD_CHECKIN"
+
+    const val EXTRA_TARGET_TAB = "caliper_target_tab"
+    const val TARGET_TAB_FOCUS = "FOCUS"
 
     private const val MORNING_BRIEFING_REQUEST_CODE = 888
+    private const val EOD_CHECKIN_REQUEST_CODE = 889
     private const val NOTIFICATION_ID_BRIEFING = 1001
     private const val NOTIFICATION_ID_HOLIDAY = 1002
+    private const val NOTIFICATION_ID_EOD_CHECKIN = 1003
 
     fun createNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -51,8 +58,16 @@ object NotificationHelper {
                 enableVibration(true)
             }
 
+            val checkInChannel = NotificationChannel(
+                CHANNEL_CHECKIN,
+                "End-of-Day Check-In",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Evening summary of remaining habits and logged study hours"
+            }
+
             notificationManager.createNotificationChannels(
-                listOf(briefingChannel, lectureChannel)
+                listOf(briefingChannel, lectureChannel, checkInChannel)
             )
         }
     }
@@ -237,6 +252,90 @@ object NotificationHelper {
         }
 
         scheduleRtcAlarmSafely(alarmManager, calendar.timeInMillis, pendingIntent)
+    }
+
+    /**
+     * Posts the End-of-Day Check-In notification which launches Caliper directly onto the Focus tab.
+     */
+    fun showEodCheckInNotification(context: Context, title: String, bodyText: String) {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_TARGET_TAB, TARGET_TAB_FOCUS)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_EOD_CHECKIN,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_CHECKIN)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(bodyText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_EOD_CHECKIN, notification)
+        } catch (_: SecurityException) {}
+    }
+
+    /**
+     * Schedules the daily End-of-Day Check-In alarm at the user's configured HH:mm time (default 22:00).
+     */
+    fun scheduleDailyEodCheckIn(
+        context: Context,
+        timeHHmm: String = "22:00",
+        forceTomorrow: Boolean = false
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val parts = timeHHmm.split(":")
+        val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 22
+        val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+
+        val intent = Intent(context, EodCheckInReceiver::class.java).apply {
+            action = ACTION_EOD_CHECKIN
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            EOD_CHECKIN_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val now = Calendar.getInstance()
+        val calendar = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (forceTomorrow || !after(now)) {
+                add(Calendar.DATE, 1)
+            }
+        }
+
+        scheduleRtcAlarmSafely(alarmManager, calendar.timeInMillis, pendingIntent)
+    }
+
+    fun cancelDailyEodCheckIn(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, EodCheckInReceiver::class.java).apply {
+            action = ACTION_EOD_CHECKIN
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            EOD_CHECKIN_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pendingIntent != null) {
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
     }
 
     /**

@@ -47,15 +47,25 @@ import com.example.ui.theme.CaliperTheme
 @Composable
 fun MainScaffold(
     viewModel: MainViewModel,
+    pendingTargetTab: AppTab? = null,
+    onConsumeTargetTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val colors = CaliperTheme.colors
 
-    var currentTab by remember { mutableStateOf(AppTab.TODAY) }
+    var currentTab by remember { mutableStateOf(pendingTargetTab ?: AppTab.TODAY) }
     var activeFocusSubTab by remember { mutableStateOf(FocusSubTab.HABITS) }
     var showSettingsScreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingTargetTab) {
+        if (pendingTargetTab != null) {
+            showSettingsScreen = false
+            currentTab = pendingTargetTab
+            onConsumeTargetTab()
+        }
+    }
 
     if (showSettingsScreen) {
         SettingsScreen(

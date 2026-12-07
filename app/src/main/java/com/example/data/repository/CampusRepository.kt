@@ -796,12 +796,26 @@ class CampusRepository(
         return (vaultFile.exists() && vaultFile.length() > 0) || (legacyVaultFile.exists() && legacyVaultFile.length() > 0)
     }
 
-    // --- JSON Backup & Restore Engine (Local File Storage & Supabase Cloud Vault) ---
+    // --- JSON Backup & Restore Engine (Unified Schema v2: Local Auto-Vault, SAF Export & Supabase Cloud Vault) ---
     suspend fun exportToJson(): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "Caliper")
-        root.put("version", 7)
+        root.put("schemaVersion", 2)
+        root.put("version", 8)
         root.put("timestamp", System.currentTimeMillis())
+
+        // User Goals & Notification Preferences (Schema v2)
+        val ctx = context
+        if (ctx != null) {
+            val ds = com.example.data.DataStoreManager(ctx)
+            root.put("dailyStudyGoalMinutes", ds.getDailyStudyGoalMinutesDirect())
+            root.put("eodReminderEnabled", ds.getEodReminderEnabledDirect())
+            root.put("eodReminderTime", ds.getEodReminderTimeDirect())
+        } else {
+            root.put("dailyStudyGoalMinutes", com.example.data.DataStoreManager.DEFAULT_DAILY_STUDY_GOAL_MINUTES)
+            root.put("eodReminderEnabled", com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_ENABLED)
+            root.put("eodReminderTime", com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_TIME)
+        }
 
         // 0. Semesters
         val semestersList = db.semesterDao().getAllSemestersDirect()
@@ -1535,6 +1549,43 @@ class CampusRepository(
                     )
                 }
                 if (list.isNotEmpty()) db.timeBlockDao().insertTimeBlocks(list)
+            }
+
+            // 18. Schema v2 Preferences (backward-compatible: missing in v2.0.1–v2.2.1 keeps defaults)
+            val ctx = context
+            if (ctx != null) {
+                val ds = com.example.data.DataStoreManager(ctx)
+                if (root.has("dailyStudyGoalMinutes") && !root.isNull("dailyStudyGoalMinutes")) {
+                    ds.setDailyStudyGoalMinutes(
+                        root.optInt(
+                            "dailyStudyGoalMinutes",
+                            com.example.data.DataStoreManager.DEFAULT_DAILY_STUDY_GOAL_MINUTES
+                        )
+                    )
+                }
+                if (root.has("eodReminderEnabled") && !root.isNull("eodReminderEnabled")) {
+                    ds.setEodReminderEnabled(
+                        root.optBoolean(
+                            "eodReminderEnabled",
+                            com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_ENABLED
+                        )
+                    )
+                }
+                if (root.has("eodReminderTime") && !root.isNull("eodReminderTime")) {
+                    ds.setEodReminderTime(
+                        root.optString(
+                            "eodReminderTime",
+                            com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_TIME
+                        )
+                    )
+                }
+                val restoredEnabled = ds.getEodReminderEnabledDirect()
+                val restoredTime = ds.getEodReminderTimeDirect()
+                if (restoredEnabled) {
+                    com.example.notification.NotificationHelper.scheduleDailyEodCheckIn(ctx, restoredTime)
+                } else {
+                    com.example.notification.NotificationHelper.cancelDailyEodCheckIn(ctx)
+                }
             }
 
             triggerSilentAutoBackup(enqueueCloudSync = triggerCloudSync)

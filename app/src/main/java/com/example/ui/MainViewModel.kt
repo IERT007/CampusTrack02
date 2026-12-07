@@ -114,6 +114,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
+    // --- v2.3.0 Daily Study Goal & End-of-Day Check-In StateFlows ---
+    val dailyStudyGoalMinutes: StateFlow<Int> = dataStoreManager.dailyStudyGoalMinutesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DataStoreManager.DEFAULT_DAILY_STUDY_GOAL_MINUTES)
+
+    val eodReminderEnabled: StateFlow<Boolean> = dataStoreManager.eodReminderEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DataStoreManager.DEFAULT_EOD_REMINDER_ENABLED)
+
+    val eodReminderTime: StateFlow<String> = dataStoreManager.eodReminderTimeFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DataStoreManager.DEFAULT_EOD_REMINDER_TIME)
+
     // --- Supabase Cloud Sync UI State ---
     val isSupabaseConfigured: Boolean = supabaseSyncManager.isConfigured()
 
@@ -191,6 +201,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _themeMode.value = modeKey
                     prefs.edit().putString("theme_mode_key", modeKey).apply()
                 }
+            }
+        }
+        // Sync End-of-Day Check-In alarm with persisted preference
+        viewModelScope.launch {
+            val enabled = dataStoreManager.getEodReminderEnabledDirect()
+            val time = dataStoreManager.getEodReminderTimeDirect()
+            if (enabled) {
+                com.example.notification.NotificationHelper.scheduleDailyEodCheckIn(application, time)
+            } else {
+                com.example.notification.NotificationHelper.cancelDailyEodCheckIn(application)
             }
         }
         // Throttled 12-hour OTA update check on app launch
@@ -1962,6 +1982,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 com.example.audio.CaliperSoundManager.playPip()
             }
             com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    // --- v2.3.0 Daily Study Goal & End-of-Day Check-In Controls ---
+    fun setDailyStudyGoalMinutes(minutes: Int) {
+        val stepped = ((minutes.coerceIn(60, 480) + 15) / 30) * 30
+        viewModelScope.launch {
+            dataStoreManager.setDailyStudyGoalMinutes(stepped)
+            repository.triggerSilentAutoBackup()
+            com.example.audio.CaliperSoundManager.playSnap()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun setEodReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            dataStoreManager.setEodReminderEnabled(enabled)
+            val time = dataStoreManager.getEodReminderTimeDirect()
+            if (enabled) {
+                com.example.notification.NotificationHelper.scheduleDailyEodCheckIn(getApplication(), time)
+            } else {
+                com.example.notification.NotificationHelper.cancelDailyEodCheckIn(getApplication())
+            }
+            repository.triggerSilentAutoBackup()
+            com.example.audio.CaliperSoundManager.playSnap()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun setEodReminderTime(hhmm: String) {
+        viewModelScope.launch {
+            dataStoreManager.setEodReminderTime(hhmm)
+            val enabled = dataStoreManager.getEodReminderEnabledDirect()
+            if (enabled) {
+                com.example.notification.NotificationHelper.scheduleDailyEodCheckIn(getApplication(), hhmm)
+            }
+            repository.triggerSilentAutoBackup()
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    fun sendTestEodCheckIn() {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            com.example.notification.NotificationHelper.createNotificationChannels(ctx)
+            val (title, body) = com.example.notification.EodCheckInReceiver.buildEodCheckInContent(ctx)
+            com.example.notification.NotificationHelper.showEodCheckInNotification(ctx, title, body)
         }
     }
 }

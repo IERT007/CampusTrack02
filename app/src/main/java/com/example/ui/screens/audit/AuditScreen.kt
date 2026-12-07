@@ -80,6 +80,11 @@ fun AuditScreen(
     val extraSlots by viewModel.extraSlots.collectAsState()
     val rescheduleOverrides by viewModel.rescheduleOverrides.collectAsState()
     val exams by viewModel.exams.collectAsState()
+    val habits by viewModel.habits.collectAsState()
+    val habitLogs by viewModel.habitLogs.collectAsState()
+    val timeBlocks by viewModel.timeBlocks.collectAsState()
+    val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+    val is24HourFormat by viewModel.is24HourFormat.collectAsState()
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
 
@@ -914,8 +919,53 @@ fun AuditScreen(
                             }
                         }
                     }
+
+                    // Sections 2 & 3 of the Unified Day Audit Dossier (Habits Snapshot + Hourly Time & Completed Tasks)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    UnifiedDayDossierHabitsAndTimeSections(
+                        inspectDate = inspectDate,
+                        todayDate = todayDate,
+                        habits = habits,
+                        habitLogs = habitLogs,
+                        timeBlocks = timeBlocks,
+                        todoTasks = todoTasks,
+                        attendanceLogs = logs,
+                        regularSlots = slots,
+                        extraSlots = extraSlots,
+                        overrides = rescheduleOverrides,
+                        subjects = subjects,
+                        use24HourFormat = is24HourFormat
+                    )
                 }
             }
+        }
+
+        // 4B. 7-Day Productivity & Habit Analytics Card (Native Compose)
+        item {
+            val sevenDayInsights = remember(
+                todayDate,
+                logs,
+                slots,
+                extraSlots,
+                rescheduleOverrides,
+                timeBlocks,
+                habits,
+                habitLogs,
+                dailyStudyGoalMinutes
+            ) {
+                com.example.domain.FocusLogic.computeSevenDayInsights(
+                    endDate = todayDate,
+                    logs = logs,
+                    regularSlots = slots,
+                    extraSlots = extraSlots,
+                    overrides = rescheduleOverrides,
+                    timeBlocks = timeBlocks,
+                    habits = habits,
+                    habitLogs = habitLogs,
+                    dailyStudyGoalMinutes = dailyStudyGoalMinutes
+                )
+            }
+            SevenDayInsightsCard(insights = sevenDayInsights)
         }
 
         // 5. Global Cumulative Metrics Tally

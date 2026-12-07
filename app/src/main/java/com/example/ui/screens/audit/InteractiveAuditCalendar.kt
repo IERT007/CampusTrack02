@@ -38,6 +38,10 @@ import com.example.data.local.entity.HolidayRangeEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TimetableSlotEntity
+import com.example.domain.AuditCalendarLayer
+import com.example.domain.DayHabitLayerState
+import com.example.domain.DayTimeLayerState
+import com.example.domain.FocusLogic
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CaliperTheme
 import kotlinx.coroutines.launch
@@ -124,9 +128,11 @@ fun InteractiveAuditCalendar(
     selectedDate: LocalDate? = null,
     onNavigateToTodayView: ((String) -> Unit)? = null,
     onMonthChanged: ((YearMonth) -> Unit)? = null,
+    openModalOnTap: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = CaliperTheme.colors
+    val context = LocalContext.current
     val view = LocalView.current
     val initialPage = remember { 1200 }
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { 2400 })
@@ -140,6 +146,7 @@ fun InteractiveAuditCalendar(
         onMonthChanged?.invoke(currentMonth)
     }
 
+    var activeLayer by remember { mutableStateOf(AuditCalendarLayer.ATTENDANCE) }
     var internalSelectedDate by remember { mutableStateOf(selectedDate ?: LocalDate.now()) }
     LaunchedEffect(selectedDate) {
         if (selectedDate != null) {
@@ -152,10 +159,53 @@ fun InteractiveAuditCalendar(
     var inspectedDate by remember { mutableStateOf<LocalDate?>(null) }
 
     Column(modifier = modifier.fillMaxWidth()) {
+        // Multi-Layer 3-Segment Pill Switcher: Attendance | Habits | Time
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceVariant)
+                .border(0.5.dp, colors.border, RoundedCornerShape(14.dp))
+                .padding(3.dp)
+                .testTag("calendar_layer_switcher"),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            AuditCalendarLayer.entries.forEach { layer ->
+                val isSelectedLayer = (layer == activeLayer)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (isSelectedLayer) colors.primaryAccent else Color.Transparent)
+                        .clickable {
+                            if (!isSelectedLayer) {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                activeLayer = layer
+                            }
+                        }
+                        .padding(vertical = 7.dp)
+                        .testTag(layer.testTag),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = layer.label,
+                        color = if (isSelectedLayer) colors.onPrimaryAccent else colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isSelectedLayer) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -207,10 +257,13 @@ fun InteractiveAuditCalendar(
             MonthGrid(
                 month = month,
                 selectedDate = activeSelectedDate,
+                activeLayer = activeLayer,
                 viewModel = viewModel,
                 onDateSelected = { date ->
                     internalSelectedDate = date
-                    inspectedDate = date
+                    if (openModalOnTap) {
+                        inspectedDate = date
+                    }
                     onDateSelected(date)
                 }
             )
@@ -218,18 +271,36 @@ fun InteractiveAuditCalendar(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Dynamic Layer-Aware Legend Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 4.dp)
+                .testTag("calendar_legend_strip"),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AuditLegendChip("● Present", colors.safeGreen)
-            AuditLegendChip("● Partial", colors.warnAmber)
-            AuditLegendChip("● Bunked", colors.dangerRed)
-            AuditLegendChip("◆ Exam", colors.primaryAccent)
-            AuditLegendChip("○ Off/Hol", colors.offSlate)
+            when (activeLayer) {
+                AuditCalendarLayer.ATTENDANCE -> {
+                    AuditLegendChip("● Present", colors.safeGreen)
+                    AuditLegendChip("● Partial", colors.warnAmber)
+                    AuditLegendChip("● Bunked", colors.dangerRed)
+                    AuditLegendChip("◆ Exam", colors.primaryAccent)
+                    AuditLegendChip("○ Off/Hol", colors.offSlate)
+                }
+                AuditCalendarLayer.HABITS -> {
+                    AuditLegendChip("● All Done", colors.safeGreen)
+                    AuditLegendChip("● Partial", colors.warnAmber)
+                    AuditLegendChip("● Missed", colors.dangerRed)
+                    AuditLegendChip("○ Rest/Future", colors.offSlate)
+                }
+                AuditCalendarLayer.TIME -> {
+                    AuditLegendChip("● Goal Met", colors.safeGreen)
+                    AuditLegendChip("● Logged", colors.warnAmber)
+                    AuditLegendChip("● High Leak", colors.dangerRed)
+                    AuditLegendChip("○ No Data", colors.offSlate)
+                }
+            }
         }
     }
 
@@ -306,6 +377,7 @@ fun InteractiveAuditCalendar(
 fun MonthGrid(
     month: YearMonth,
     selectedDate: LocalDate,
+    activeLayer: AuditCalendarLayer,
     viewModel: CampusViewModel,
     onDateSelected: (LocalDate) -> Unit
 ) {
@@ -318,6 +390,14 @@ fun MonthGrid(
     val holidays by viewModel.holidayRanges.collectAsState()
     val dayStatuses by viewModel.dayStatuses.collectAsState()
     val exams by viewModel.exams.collectAsState()
+    val habits by viewModel.habits.collectAsState()
+    val habitLogs by viewModel.habitLogs.collectAsState()
+    val timeBlocks by viewModel.timeBlocks.collectAsState()
+    val regularSlots by viewModel.slots.collectAsState()
+    val extraSlots by viewModel.extraSlots.collectAsState()
+    val overrides by viewModel.rescheduleOverrides.collectAsState()
+    val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+
     val examDates = remember(exams) { exams.map { it.date }.toSet() }
     val today = remember { LocalDate.now() }
 
@@ -352,26 +432,80 @@ fun MonthGrid(
                         val cellDateStr = cellDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
                         val isToday = cellDate.isEqual(today)
                         val isSelected = cellDate.isEqual(selectedDate)
-                        val hasExam = cellDateStr in examDates
-                        val state = evaluateDayAttendanceState(cellDate, logs, holidays, dayStatuses)
+                        val hasExam = activeLayer == AuditCalendarLayer.ATTENDANCE && (cellDateStr in examDates)
 
-                        val dotColor = when (state) {
-                            DayAttendanceState.FULL_PRESENT -> colors.safeGreen
-                            DayAttendanceState.PARTIAL_CANCELLED -> colors.warnAmber
-                            DayAttendanceState.ALL_CANCELLED -> colors.dangerRed.copy(alpha = 0.78f)
-                            DayAttendanceState.COLLEGE_OFF_HOLIDAY -> colors.offSlate
-                            DayAttendanceState.BUNKED -> colors.dangerRed
-                            DayAttendanceState.UNRECORDED -> Color.Transparent
-                        }
+                        var showSlash = false
+                        val dotColor: Color
+                        val baseCellBg: Color
 
-                        val baseCellBg = when {
-                            hasExam -> colors.primaryAccent.copy(alpha = 0.14f)
-                            state == DayAttendanceState.FULL_PRESENT -> colors.safeGreen.copy(alpha = 0.14f)
-                            state == DayAttendanceState.PARTIAL_CANCELLED -> colors.warnAmber.copy(alpha = 0.14f)
-                            state == DayAttendanceState.ALL_CANCELLED -> colors.dangerRed.copy(alpha = 0.12f)
-                            state == DayAttendanceState.COLLEGE_OFF_HOLIDAY -> colors.offSlate.copy(alpha = 0.16f)
-                            state == DayAttendanceState.BUNKED -> colors.dangerRed.copy(alpha = 0.15f)
-                            else -> colors.surfaceVariant.copy(alpha = 0.55f)
+                        when (activeLayer) {
+                            AuditCalendarLayer.ATTENDANCE -> {
+                                val state = evaluateDayAttendanceState(cellDate, logs, holidays, dayStatuses)
+                                showSlash = state == DayAttendanceState.ALL_CANCELLED || state == DayAttendanceState.COLLEGE_OFF_HOLIDAY
+                                dotColor = when (state) {
+                                    DayAttendanceState.FULL_PRESENT -> colors.safeGreen
+                                    DayAttendanceState.PARTIAL_CANCELLED -> colors.warnAmber
+                                    DayAttendanceState.ALL_CANCELLED -> colors.dangerRed.copy(alpha = 0.78f)
+                                    DayAttendanceState.COLLEGE_OFF_HOLIDAY -> colors.offSlate
+                                    DayAttendanceState.BUNKED -> colors.dangerRed
+                                    DayAttendanceState.UNRECORDED -> Color.Transparent
+                                }
+                                baseCellBg = when {
+                                    hasExam -> colors.primaryAccent.copy(alpha = 0.14f)
+                                    state == DayAttendanceState.FULL_PRESENT -> colors.safeGreen.copy(alpha = 0.14f)
+                                    state == DayAttendanceState.PARTIAL_CANCELLED -> colors.warnAmber.copy(alpha = 0.14f)
+                                    state == DayAttendanceState.ALL_CANCELLED -> colors.dangerRed.copy(alpha = 0.12f)
+                                    state == DayAttendanceState.COLLEGE_OFF_HOLIDAY -> colors.offSlate.copy(alpha = 0.16f)
+                                    state == DayAttendanceState.BUNKED -> colors.dangerRed.copy(alpha = 0.15f)
+                                    else -> colors.surfaceVariant.copy(alpha = 0.55f)
+                                }
+                            }
+                            AuditCalendarLayer.HABITS -> {
+                                val habitState = FocusLogic.evaluateDayHabitLayerState(
+                                    date = cellDate,
+                                    habits = habits,
+                                    habitLogs = habitLogs,
+                                    today = today
+                                )
+                                dotColor = when (habitState) {
+                                    DayHabitLayerState.ALL_DONE -> colors.safeGreen
+                                    DayHabitLayerState.PARTIAL -> colors.warnAmber
+                                    DayHabitLayerState.MISSED -> colors.dangerRed
+                                    DayHabitLayerState.REST_OR_FUTURE -> Color.Transparent
+                                }
+                                baseCellBg = when (habitState) {
+                                    DayHabitLayerState.ALL_DONE -> colors.safeGreen.copy(alpha = 0.15f)
+                                    DayHabitLayerState.PARTIAL -> colors.warnAmber.copy(alpha = 0.14f)
+                                    DayHabitLayerState.MISSED -> colors.dangerRed.copy(alpha = 0.14f)
+                                    DayHabitLayerState.REST_OR_FUTURE -> colors.surfaceVariant.copy(alpha = 0.50f)
+                                }
+                            }
+                            AuditCalendarLayer.TIME -> {
+                                val summary = FocusLogic.buildDailyTimeSummaryFromBlocks(
+                                    dateStr = cellDateStr,
+                                    logs = logs,
+                                    regularSlots = regularSlots,
+                                    extraSlots = extraSlots,
+                                    overrides = overrides,
+                                    timeBlocks = timeBlocks
+                                )
+                                val timeState = FocusLogic.evaluateDayTimeLayerState(
+                                    summary = summary,
+                                    dailyStudyGoalMinutes = dailyStudyGoalMinutes
+                                )
+                                dotColor = when (timeState) {
+                                    DayTimeLayerState.GOAL_MET -> colors.safeGreen
+                                    DayTimeLayerState.BELOW_GOAL -> colors.warnAmber
+                                    DayTimeLayerState.LEAK_HIGH -> colors.dangerRed
+                                    DayTimeLayerState.NO_DATA -> Color.Transparent
+                                }
+                                baseCellBg = when (timeState) {
+                                    DayTimeLayerState.GOAL_MET -> colors.safeGreen.copy(alpha = 0.16f)
+                                    DayTimeLayerState.BELOW_GOAL -> colors.warnAmber.copy(alpha = 0.14f)
+                                    DayTimeLayerState.LEAK_HIGH -> colors.dangerRed.copy(alpha = 0.15f)
+                                    DayTimeLayerState.NO_DATA -> colors.surfaceVariant.copy(alpha = 0.50f)
+                                }
+                            }
                         }
 
                         val cellBg = if (isSelected) {
@@ -413,7 +547,7 @@ fun MonthGrid(
                                 .testTag("calendar_cell_$cellDateStr"),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (state == DayAttendanceState.ALL_CANCELLED || state == DayAttendanceState.COLLEGE_OFF_HOLIDAY) {
+                            if (showSlash) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     drawLine(
                                         color = dotColor.copy(alpha = 0.4f),

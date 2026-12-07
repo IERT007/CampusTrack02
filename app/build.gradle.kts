@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.campustrack.iert"
     minSdk = 24
     targetSdk = 36
-    versionCode = 221
-    versionName = "2.2.1"
+    versionCode = 230
+    versionName = "2.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

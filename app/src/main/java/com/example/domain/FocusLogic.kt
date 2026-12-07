@@ -586,29 +586,255 @@ object FocusLogic {
         return String.format(Locale.ENGLISH, "%.1fh", hours)
     }
 
-    fun buildEncouragementMessage(summary: DailyTimeSummary): String {
+    fun buildEncouragementMessage(
+        summary: DailyTimeSummary,
+        dailyStudyGoalMinutes: Int = 180
+    ): String {
+        val goalMins = dailyStudyGoalMinutes.coerceIn(60, 480)
         val leakMins = summary.timepassMinutes
         val studyMins = summary.selfStudyMinutes
-        val targetStudyMins = 240 // 4h daily target
+        val focusedStudyMins = summary.selfStudyMinutes + summary.skillsMinutes
+        val goalLabel = formatHoursDecimal(goalMins)
 
         return when {
             summary.totalLoggedMinutes == 0 ->
                 "Log your first time block to audit today's productive balance."
-            leakMins > studyMins && leakMins >= 45 ->
-                "Leak time exceeded Self-Study today — lock in a 30m revision block."
-            studyMins >= targetStudyMins ->
-                "${formatHoursDecimal(studyMins)} Self-Study logged — daily 4h target achieved."
-            studyMins > 0 -> {
-                val remaining = (targetStudyMins - studyMins).coerceAtLeast(15)
-                "${formatHoursDecimal(studyMins)} Self-Study logged — ${formatMinutesCompact(remaining)} more to hit your 4h target."
+            leakMins > focusedStudyMins && leakMins >= 45 ->
+                "Leak time exceeded Study & Skills today — lock in a 30m revision block."
+            focusedStudyMins >= goalMins ->
+                "${formatHoursDecimal(focusedStudyMins)} Study & Skills logged — daily $goalLabel goal achieved."
+            focusedStudyMins > 0 -> {
+                val remaining = (goalMins - focusedStudyMins).coerceAtLeast(15)
+                val label = if (summary.skillsMinutes > 0 && studyMins > 0) "Study & Skills"
+                else if (studyMins > 0) "Self-Study" else "Skills"
+                "${formatHoursDecimal(focusedStudyMins)} $label logged — ${formatMinutesCompact(remaining)} more to hit your $goalLabel goal."
             }
-            summary.skillsMinutes >= 60 ->
-                "${formatHoursDecimal(summary.skillsMinutes)} deep skills work logged — add a 30m Self-Study review."
             summary.collegeMinutes > 0 ->
-                "${formatHoursDecimal(summary.collegeMinutes)} College logged — follow up with a 1h Self-Study block."
+                "${formatHoursDecimal(summary.collegeMinutes)} College logged — add a focused block toward your $goalLabel goal."
             else ->
-                "Steady start — log a focused 30m Self-Study block next."
+                "Steady start — log a focused 30m Self-Study block toward your $goalLabel goal."
         }
+    }
+
+    fun formatHHmmForDisplay(hhmm: String, use24Hour: Boolean = false): String {
+        val parts = hhmm.split(":")
+        val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 22
+        val min = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+        return formatMinuteOfDay(hour * 60 + min, use24Hour = use24Hour)
+    }
+
+    fun evaluateDayHabitLayerState(
+        date: LocalDate,
+        habits: List<HabitEntity>,
+        habitLogs: List<HabitLogEntity>,
+        today: LocalDate = LocalDate.now()
+    ): DayHabitLayerState {
+        val activeHabits = habits.filter { !it.isArchived }
+        if (activeHabits.isEmpty() || date.isAfter(today)) {
+            return DayHabitLayerState.REST_OR_FUTURE
+        }
+        val dateStr = date.format(ISO_DATE)
+        val logsOnDate = habitLogs.filter { it.date == dateStr }.map { it.habitId }.toSet()
+
+        var scheduledCount = 0
+        var scheduledDone = 0
+        var bonusDone = 0
+        for (h in activeHabits) {
+            val anchor = parseAnchorDate(h.anchorDate, today)
+            val scheduled = !date.isBefore(anchor) && isHabitScheduledOn(h, date)
+            val done = h.id in logsOnDate
+            if (scheduled) {
+                scheduledCount++
+                if (done) scheduledDone++
+            } else if (done) {
+                bonusDone++
+            }
+        }
+
+        return when {
+            scheduledCount == 0 && bonusDone > 0 -> DayHabitLayerState.ALL_DONE
+            scheduledCount == 0 -> DayHabitLayerState.REST_OR_FUTURE
+            scheduledDone == scheduledCount -> DayHabitLayerState.ALL_DONE
+            scheduledDone > 0 -> DayHabitLayerState.PARTIAL
+            date.isBefore(today) -> DayHabitLayerState.MISSED
+            else -> DayHabitLayerState.REST_OR_FUTURE
+        }
+    }
+
+    fun evaluateDayTimeLayerState(
+        summary: DailyTimeSummary,
+        dailyStudyGoalMinutes: Int = 180
+    ): DayTimeLayerState {
+        if (summary.totalLoggedMinutes <= 0) return DayTimeLayerState.NO_DATA
+        val studyAndSkills = summary.selfStudyMinutes + summary.skillsMinutes
+        val leak = summary.timepassMinutes
+        val goal = dailyStudyGoalMinutes.coerceIn(60, 480)
+        return when {
+            studyAndSkills >= goal && studyAndSkills > leak -> DayTimeLayerState.GOAL_MET
+            leak > studyAndSkills && leak > 0 -> DayTimeLayerState.LEAK_HIGH
+            else -> DayTimeLayerState.BELOW_GOAL
+        }
+    }
+
+    fun buildDayHabitSnapshot(
+        date: LocalDate,
+        habits: List<HabitEntity>,
+        habitLogs: List<HabitLogEntity>,
+        today: LocalDate = LocalDate.now()
+    ): DayHabitSnapshot {
+        val activeHabits = habits.filter { !it.isArchived }
+        val dateStr = date.format(ISO_DATE)
+        val logsOnDate = habitLogs.filter { it.date == dateStr }.associateBy { it.habitId }
+
+        var scheduledDone = 0
+        var scheduledTotal = 0
+        var bonusCount = 0
+        val chips = mutableListOf<DayHabitChipItem>()
+
+        for (h in activeHabits) {
+            val anchor = parseAnchorDate(h.anchorDate, today)
+            val scheduled = !date.isBefore(anchor) && isHabitScheduledOn(h, date)
+            val log = logsOnDate[h.id]
+            val state = when {
+                log != null && scheduled -> {
+                    scheduledTotal++
+                    scheduledDone++
+                    DayHabitChipState.DONE
+                }
+                log != null && !scheduled -> {
+                    bonusCount++
+                    DayHabitChipState.BONUS_DONE
+                }
+                scheduled && date.isBefore(today) -> {
+                    scheduledTotal++
+                    DayHabitChipState.MISSED
+                }
+                scheduled -> {
+                    scheduledTotal++
+                    DayHabitChipState.PENDING
+                }
+                else -> DayHabitChipState.REST
+            }
+            chips.add(DayHabitChipItem(habitId = h.id, title = h.title, state = state))
+        }
+
+        // Order: DONE -> BONUS -> MISSED -> PENDING -> REST
+        val sortedChips = chips.sortedBy {
+            when (it.state) {
+                DayHabitChipState.DONE -> 0
+                DayHabitChipState.BONUS_DONE -> 1
+                DayHabitChipState.MISSED -> 2
+                DayHabitChipState.PENDING -> 3
+                DayHabitChipState.REST -> 4
+            }
+        }
+
+        return DayHabitSnapshot(
+            scheduledDone = scheduledDone,
+            scheduledTotal = scheduledTotal,
+            bonusCount = bonusCount,
+            chips = sortedChips
+        )
+    }
+
+    fun computeSevenDayInsights(
+        endDate: LocalDate = LocalDate.now(),
+        logs: List<AttendanceLogEntity>,
+        regularSlots: List<TimetableSlotEntity>,
+        extraSlots: List<ExtraSlotEntity>,
+        overrides: List<RescheduleOverrideEntity>,
+        timeBlocks: List<TimeBlockEntity>,
+        habits: List<HabitEntity>,
+        habitLogs: List<HabitLogEntity>,
+        dailyStudyGoalMinutes: Int = 180
+    ): SevenDayInsights {
+        val activeHabits = habits.filter { !it.isArchived }
+        val dateRange = (6 downTo 0).map { endDate.minusDays(it.toLong()) }
+        val dateStrSet = dateRange.map { it.format(ISO_DATE) }.toSet()
+
+        val barPoints = mutableListOf<SevenDayBarPoint>()
+        var totalStudyAndSkills = 0
+        var totalLeak = 0
+        var totalScheduledHabits = 0
+        var totalDoneScheduledHabits = 0
+
+        for (d in dateRange) {
+            val dStr = d.format(ISO_DATE)
+            val summary = buildDailyTimeSummaryFromBlocks(
+                dateStr = dStr,
+                logs = logs,
+                regularSlots = regularSlots,
+                extraSlots = extraSlots,
+                overrides = overrides,
+                timeBlocks = timeBlocks
+            )
+            totalStudyAndSkills += (summary.selfStudyMinutes + summary.skillsMinutes)
+            totalLeak += summary.timepassMinutes
+
+            // Habit completion rate tally across the 7-day window
+            val doneIds = habitLogs.filter { it.date == dStr }.map { it.habitId }.toSet()
+            for (h in activeHabits) {
+                val anchor = parseAnchorDate(h.anchorDate, endDate)
+                if (!d.isBefore(anchor) && isHabitScheduledOn(h, d)) {
+                    totalScheduledHabits++
+                    if (h.id in doneIds) totalDoneScheduledHabits++
+                }
+            }
+
+            barPoints.add(
+                SevenDayBarPoint(
+                    date = d,
+                    dayShortLabel = d.dayOfWeek.name.take(3).lowercase(Locale.ENGLISH)
+                        .replaceFirstChar { it.titlecase(Locale.ENGLISH) }.take(2),
+                    productiveMinutes = summary.productiveMinutes,
+                    studyAndSkillsMinutes = summary.selfStudyMinutes + summary.skillsMinutes,
+                    leakMinutes = summary.timepassMinutes,
+                    totalLoggedMinutes = summary.totalLoggedMinutes
+                )
+            )
+        }
+
+        // Peak Focus Window from TimeBlockEntity.startMinute over last 7 days for SELF_STUDY + SKILLS
+        val windowTotals = mutableMapOf(
+            PeakFocusWindow.MORNING to 0,
+            PeakFocusWindow.AFTERNOON to 0,
+            PeakFocusWindow.EVENING to 0,
+            PeakFocusWindow.NIGHT to 0
+        )
+        timeBlocks
+            .filter {
+                it.date in dateStrSet &&
+                    (it.bucket == TimeLogBucket.SELF_STUDY.key || it.bucket == TimeLogBucket.SKILLS.key) &&
+                    it.endMinute > it.startMinute
+            }
+            .forEach { blk ->
+                val dur = (blk.endMinute - blk.startMinute).coerceAtLeast(0)
+                val startHour = (blk.startMinute / 60).coerceIn(0, 23)
+                val window = when (startHour) {
+                    in 5..11 -> PeakFocusWindow.MORNING
+                    in 12..16 -> PeakFocusWindow.AFTERNOON
+                    in 17..20 -> PeakFocusWindow.EVENING
+                    else -> PeakFocusWindow.NIGHT
+                }
+                windowTotals[window] = (windowTotals[window] ?: 0) + dur
+            }
+
+        val peakEntry = windowTotals.maxByOrNull { it.value }
+        val peakWindow = if (peakEntry != null && peakEntry.value > 0) peakEntry.key else null
+
+        val habitRate = if (totalScheduledHabits > 0) {
+            ((totalDoneScheduledHabits * 100.0) / totalScheduledHabits).toInt().coerceIn(0, 100)
+        } else null
+
+        return SevenDayInsights(
+            days = barPoints,
+            peakWindow = peakWindow,
+            avgStudyMinutesPerDay = totalStudyAndSkills / 7,
+            habitCompletionRatePercent = habitRate,
+            totalLeakMinutes = totalLeak,
+            weeklyStudyTotalMinutes = totalStudyAndSkills,
+            dailyGoalMinutes = dailyStudyGoalMinutes.coerceIn(60, 480)
+        )
     }
 
     fun recurrenceLabel(habit: HabitEntity): String {
@@ -623,3 +849,70 @@ object FocusLogic {
         return days.sorted().mapNotNull { names[it] }.joinToString(", ")
     }
 }
+
+enum class AuditCalendarLayer(val label: String, val testTag: String) {
+    ATTENDANCE("Attendance", "calendar_layer_attendance"),
+    HABITS("Habits", "calendar_layer_habits"),
+    TIME("Time", "calendar_layer_time")
+}
+
+enum class DayHabitLayerState {
+    ALL_DONE,
+    PARTIAL,
+    MISSED,
+    REST_OR_FUTURE
+}
+
+enum class DayTimeLayerState {
+    GOAL_MET,
+    BELOW_GOAL,
+    LEAK_HIGH,
+    NO_DATA
+}
+
+enum class DayHabitChipState {
+    DONE,
+    BONUS_DONE,
+    MISSED,
+    PENDING,
+    REST
+}
+
+data class DayHabitChipItem(
+    val habitId: Long,
+    val title: String,
+    val state: DayHabitChipState
+)
+
+data class DayHabitSnapshot(
+    val scheduledDone: Int,
+    val scheduledTotal: Int,
+    val bonusCount: Int,
+    val chips: List<DayHabitChipItem>
+)
+
+enum class PeakFocusWindow(val label: String) {
+    MORNING("Morning (05–12)"),
+    AFTERNOON("Afternoon (12–17)"),
+    EVENING("Evening (17–21)"),
+    NIGHT("Night (21–05)")
+}
+
+data class SevenDayBarPoint(
+    val date: LocalDate,
+    val dayShortLabel: String,
+    val productiveMinutes: Int,
+    val studyAndSkillsMinutes: Int,
+    val leakMinutes: Int,
+    val totalLoggedMinutes: Int
+)
+
+data class SevenDayInsights(
+    val days: List<SevenDayBarPoint>,
+    val peakWindow: PeakFocusWindow?,
+    val avgStudyMinutesPerDay: Int,
+    val habitCompletionRatePercent: Int?,
+    val totalLeakMinutes: Int,
+    val weeklyStudyTotalMinutes: Int,
+    val dailyGoalMinutes: Int
+)

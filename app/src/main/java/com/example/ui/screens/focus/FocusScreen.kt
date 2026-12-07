@@ -57,6 +57,7 @@ fun FocusScreen(
     val extraSlots by viewModel.extraSlots.collectAsState()
     val overrides by viewModel.rescheduleOverrides.collectAsState()
     val timeBlocks by viewModel.timeBlocks.collectAsState()
+    val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
 
     var showUnifiedAddSheet by remember { mutableStateOf(false) }
     var editingHabit by remember { mutableStateOf<HabitEntity?>(null) }
@@ -226,6 +227,12 @@ fun FocusScreen(
                         overrides = overrides,
                         subjects = subjects,
                         timeBlocks = timeBlocks,
+                        habits = habits,
+                        habitLogs = habitLogs,
+                        dailyStudyGoalMinutes = dailyStudyGoalMinutes,
+                        onUpdateDailyStudyGoal = { minutes ->
+                            viewModel.setDailyStudyGoalMinutes(minutes)
+                        },
                         onSaveTimeBlock = { date, startMin, endMin, title, bucket, existingId ->
                             viewModel.saveTimeBlock(date, startMin, endMin, title, bucket, existingId)
                         },

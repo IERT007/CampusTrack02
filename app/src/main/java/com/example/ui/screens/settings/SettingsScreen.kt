@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
+import com.example.domain.FocusLogic
 import com.example.notification.NotificationHelper
 import com.example.ui.MainViewModel
 import com.example.ui.components.GlassCard
@@ -42,6 +43,7 @@ import com.example.ui.theme.CaliperThemePreset
 import com.example.ui.theme.tokensForPreset
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Caliper v2.0 Settings & Controls Screen
@@ -71,6 +73,13 @@ fun SettingsScreen(
     val hasAutoVault by viewModel.hasAutoVault.collectAsState()
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
+    val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+    val eodReminderEnabled by viewModel.eodReminderEnabled.collectAsState()
+    val eodReminderTime by viewModel.eodReminderTime.collectAsState()
+    val allLogs by viewModel.logs.collectAsState()
+    val allHabits by viewModel.habits.collectAsState()
+    val allTimeBlocks by viewModel.timeBlocks.collectAsState()
+    val allExams by viewModel.exams.collectAsState()
 
     var showResetConfirmation by remember { mutableStateOf(false) }
     var showWipeConfirmation by remember { mutableStateOf(false) }
@@ -362,10 +371,11 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Statutory Attendance Threshold", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text("IERT Prayagraj Academic Ordinance Rule", color = colors.textSecondary, fontSize = 11.sp)
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -374,6 +384,81 @@ fun SettingsScreen(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text("75.0%", color = colors.safeGreen, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // v2.3.0 Configurable Daily Study Goal Stepper (1.0h – 8.0h in 30m increments)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_daily_study_goal_row"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Daily Study Goal", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Target Self-Study + Skills hours per day", color = colors.textSecondary, fontSize = 11.sp)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surfaceVariant)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (dailyStudyGoalMinutes > 60) {
+                                        viewModel.setDailyStudyGoalMinutes(dailyStudyGoalMinutes - 30)
+                                    }
+                                },
+                                enabled = dailyStudyGoalMinutes > 60,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("settings_goal_minus_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Remove,
+                                    contentDescription = "Decrease study goal by 30 minutes",
+                                    tint = if (dailyStudyGoalMinutes > 60) colors.primaryAccent else colors.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = FocusLogic.formatHoursDecimal(dailyStudyGoalMinutes),
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("settings_goal_value")
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (dailyStudyGoalMinutes < 480) {
+                                        viewModel.setDailyStudyGoalMinutes(dailyStudyGoalMinutes + 30)
+                                    }
+                                },
+                                enabled = dailyStudyGoalMinutes < 480,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("settings_goal_plus_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Increase study goal by 30 minutes",
+                                    tint = if (dailyStudyGoalMinutes < 480) colors.primaryAccent else colors.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -552,6 +637,123 @@ fun SettingsScreen(
                         description = "Exact alarm heads-up with subject name and classroom before slot starts"
                     )
 
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // v2.3.0 End-of-Day Check-In Notification Row (Toggle + Clickable Time Selector)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_eod_checkin_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NightsStay,
+                                contentDescription = null,
+                                tint = colors.primaryAccent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "End-of-Day Check-In",
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Evening summary of remaining habits & study hours",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = eodReminderEnabled,
+                            onCheckedChange = { enabled -> viewModel.setEodReminderEnabled(enabled) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.onPrimaryAccent,
+                                checkedTrackColor = colors.primaryAccent,
+                                uncheckedThumbColor = colors.textSecondary,
+                                uncheckedTrackColor = colors.surfaceVariant
+                            ),
+                            modifier = Modifier.testTag("settings_eod_toggle")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    val formattedEodTime = remember(eodReminderTime, is24HourFormat) {
+                        FocusLogic.formatHHmmForDisplay(eodReminderTime, is24HourFormat)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceVariant)
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                val parts = eodReminderTime.split(":")
+                                val curHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 22
+                                val curMin = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                                android.app.TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        val hhmm = String.format(Locale.ENGLISH, "%02d:%02d", h, m)
+                                        viewModel.setEodReminderTime(hhmm)
+                                        Toast.makeText(
+                                            context,
+                                            "Check-In time updated to ${FocusLogic.formatHHmmForDisplay(hhmm, is24HourFormat)}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    curHour,
+                                    curMin,
+                                    is24HourFormat
+                                ).show()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("settings_eod_time_picker"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Daily Check-In Time",
+                            color = if (eodReminderEnabled) colors.textPrimary else colors.textMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (eodReminderEnabled) colors.primaryAccent.copy(alpha = 0.14f)
+                                    else colors.surface
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = formattedEodTime,
+                                color = if (eodReminderEnabled) colors.primaryAccent else colors.textMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(14.dp))
                     Button(
                         onClick = {
@@ -576,6 +778,29 @@ fun SettingsScreen(
                         Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Send Test Pre-Lecture Ping", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            CaliperSoundManager.playPip()
+                            CaliperHapticManager.tick(context)
+                            viewModel.sendTestEodCheckIn()
+                            Toast.makeText(context, "End-of-Day Check-In notification dispatched!", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                            contentColor = colors.primaryAccent
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_test_eod_btn")
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Send Test Check-In", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -604,7 +829,7 @@ fun SettingsScreen(
                                 Text("Silent Background Auto-Vault", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Text(
-                                text = "Auto-backup active",
+                                text = "Schema v2 • Auto-backup active",
                                 color = colors.textSecondary,
                                 fontSize = 11.sp
                             )
@@ -627,6 +852,40 @@ fun SettingsScreen(
                         ) {
                             Text("Vault Now", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+
+                    // v2.3.0 Vault Integrity Counter
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val integritySummary = remember(allLogs.size, allHabits.size, allTimeBlocks.size, allExams.size) {
+                        buildString {
+                            append("Vault holds: ${allLogs.size} Attendance • ${allHabits.size} Habits • ${allTimeBlocks.size} Time Blocks")
+                            if (allExams.isNotEmpty()) append(" • ${allExams.size} Exams")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surfaceVariant)
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("vault_integrity_counter"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = "Vault Integrity",
+                            tint = colors.safeGreen,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = integritySummary,
+                            color = colors.textSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
