@@ -26,9 +26,12 @@ import com.example.data.local.entity.*
         ExtraSlotEntity::class,
         RescheduleOverrideEntity::class,
         TodoTaskEntity::class,
-        ExamEntity::class
+        ExamEntity::class,
+        HabitEntity::class,
+        HabitLogEntity::class,
+        TimeLogEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -49,6 +52,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun rescheduleOverrideDao(): RescheduleOverrideDao
     abstract fun todoDao(): TodoDao
     abstract fun examDao(): ExamDao
+    abstract fun habitDao(): HabitDao
+    abstract fun habitLogDao(): HabitLogDao
+    abstract fun timeLogDao(): TimeLogDao
     fun scheduleDao(): ScheduleDao = extraSlotDao()
 
     companion object {
@@ -154,6 +160,61 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit non-destructive migration from v9 -> v10:
+         * - Creates `habits`, `habit_logs` (unique on habitId+date), and `time_logs` (unique on date+bucket)
+         * - Adds `category`, `scheduledDate`, and `completedAt` to `todo_tasks` for Focus To-Do history.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `habits` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `daysOfWeekCsv` TEXT NOT NULL,
+                        `isAlternateDay` INTEGER NOT NULL,
+                        `anchorDate` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `isArchived` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `habit_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `habitId` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `completedAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS `index_habit_logs_habitId_date`
+                    ON `habit_logs` (`habitId`, `date`)
+                """.trimIndent())
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `time_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `bucket` TEXT NOT NULL,
+                        `durationMinutes` INTEGER NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS `index_time_logs_date_bucket`
+                    ON `time_logs` (`date`, `bucket`)
+                """.trimIndent())
+
+                db.execSQL("ALTER TABLE `todo_tasks` ADD COLUMN `category` TEXT NOT NULL DEFAULT 'GENERAL'")
+                db.execSQL("ALTER TABLE `todo_tasks` ADD COLUMN `scheduledDate` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `todo_tasks` ADD COLUMN `completedAt` INTEGER DEFAULT NULL")
+            }
+        }
+
         private val seedDefaultSemesterCallback = object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -171,7 +232,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "campustrack_iert.db"
                 )
-                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .addCallback(seedDefaultSemesterCallback)
                     .build()
                 INSTANCE = instance

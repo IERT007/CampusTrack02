@@ -3,17 +3,20 @@ package com.example.ui.navigation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
- * CALIPER OS — Streamlined 3-Tab Primary Navigation Engine
- * 1. Today — Daily schedule, in-slot logging & class test entry, 1-day custom activities.
- * 2. Safe-Zone — Statutory 75% telemetry, bunk buffer simulator, curriculum subject management & deletion.
- * 3. Audit — Interactive monthly calendar, progression trajectory wave, and academic test performance ledger.
+ * CALIPER OS v2.2.0 — 4-Tab Primary Navigation Engine
+ * 1. Today — Daily schedule, Unified Focus strip, Exam Day mode, Daily Time Pulse.
+ * 2. Safe-Zone — Statutory 75% telemetry, 2-column Bento grid, bunk simulator.
+ * 3. Focus — Recurring Habits, To-Do & History, and 24-Hour Time Audit.
+ * 4. Audit — Interactive monthly calendar, test performance, holidays & medical leave.
  */
 enum class AppTab(
     val title: String,
@@ -32,6 +35,12 @@ enum class AppTab(
         selectedIcon = Icons.Default.Shield,
         unselectedIcon = Icons.Default.Security,
         testTag = "nav_tab_safe_zone"
+    ),
+    FOCUS(
+        title = "Focus",
+        selectedIcon = Icons.Default.TrackChanges,
+        unselectedIcon = Icons.Default.CenterFocusStrong,
+        testTag = "nav_tab_focus"
     ),
     AUDIT(
         title = "Audit",

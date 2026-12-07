@@ -35,12 +35,18 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.CaliperHapticManager
 import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.ExamEntity
+import com.example.data.local.entity.HabitEntity
+import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TestRecordEntity
 import com.example.data.local.entity.TodoTaskEntity
+import com.example.domain.DailyTimeSummary
+import com.example.domain.FocusCategory
+import com.example.domain.FocusLogic
 import com.example.ui.SlotDisplayItem
 import com.example.ui.screens.audit.TodoUrgencyBucket
 import com.example.ui.screens.audit.prioritizeTodoTasks
+import com.example.ui.screens.focus.TimeStackedBar
 import com.example.ui.theme.CaliperTheme
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -48,30 +54,127 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
+private sealed interface TodayFocusRowItem {
+    data class HabitItem(
+        val habit: HabitEntity,
+        val categoryLabel: String,
+        val recurrenceLabel: String
+    ) : TodayFocusRowItem
+
+    data class TodoItem(
+        val task: TodoTaskEntity,
+        val subjectCode: String?,
+        val formattedDue: String,
+        val badgeText: String,
+        val isOverdue: Boolean
+    ) : TodayFocusRowItem
+}
+
 /**
- * Pinned Front To-Do Strip ("Today's Focus") on the Today Screen.
- * Shows up to 3 top pending/overdue tasks with direct checkboxes & subtle Overdue pill.
- * Zero red card borders — strict ColorOS minimal surface discipline.
+ * Unified Today's Focus Strip on the Today Screen (v2.2.0).
+ * Combines up to 3 top pending items for TODAY (today's scheduled Habits + overdue/due-today To-Dos)
+ * with direct tactile checkboxes. Header opens the Focus tab; compact '+' opens UnifiedFocusAddSheet.
+ * Zero thick red borders — uses only a subtle red indicator dot for overdue items.
  */
 @Composable
 fun TodaysFocusTodoCard(
     tasks: List<TodoTaskEntity>,
     subjects: List<SubjectEntity>,
+    habits: List<HabitEntity> = emptyList(),
+    habitLogs: List<HabitLogEntity> = emptyList(),
     onToggleTask: (id: Long, completed: Boolean) -> Unit,
+    onToggleHabit: (habitId: Long) -> Unit = {},
     onOpenFullSheet: () -> Unit,
+    onQuickAddFocus: () -> Unit = onOpenFullSheet,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val colors = CaliperTheme.colors
+    val today = remember { LocalDate.now() }
+    val todayStr = remember(today) { today.format(DateTimeFormatter.ISO_LOCAL_DATE) }
 
-    val prioritizedPending = remember(tasks) {
+    val completedHabitIdsToday = remember(habitLogs, todayStr) {
+        habitLogs.filter { it.date == todayStr && (it.status == "DONE" || it.status == "BONUS_DONE") }
+            .map { it.habitId }
+            .toSet()
+    }
+
+    val pendingScheduledHabitsToday = remember(habits, completedHabitIdsToday, today) {
+        habits.filter { habit ->
+            !habit.isArchived &&
+                FocusLogic.isHabitScheduledOn(habit, today) &&
+                habit.id !in completedHabitIdsToday
+        }
+    }
+
+    val prioritizedPendingTodos = remember(tasks) {
         prioritizeTodoTasks(tasks).filter { !it.task.isCompleted }
     }
-    val topTasks = remember(prioritizedPending) { prioritizedPending.take(3) }
-    val overdueCount = remember(prioritizedPending) {
-        prioritizedPending.count { it.bucket == TodoUrgencyBucket.OVERDUE }
+
+    val todayRelevantTodos = remember(prioritizedPendingTodos, todayStr) {
+        prioritizedPendingTodos.filter { item ->
+            item.bucket == TodoUrgencyBucket.OVERDUE ||
+                item.bucket == TodoUrgencyBucket.DUE_TODAY ||
+                item.task.scheduledDate == todayStr
+        }
     }
+
+    val overdueCount = remember(todayRelevantTodos) {
+        todayRelevantTodos.count { it.bucket == TodoUrgencyBucket.OVERDUE }
+    }
+
+    val combinedTodayItems = remember(todayRelevantTodos, pendingScheduledHabitsToday, subjects) {
+        val result = mutableListOf<TodayFocusRowItem>()
+
+        // 1. Overdue To-Dos first
+        todayRelevantTodos
+            .filter { it.bucket == TodoUrgencyBucket.OVERDUE }
+            .forEach { item ->
+                val subj = subjects.find { it.id == item.task.subjectId }
+                result.add(
+                    TodayFocusRowItem.TodoItem(
+                        task = item.task,
+                        subjectCode = subj?.code,
+                        formattedDue = item.formattedDue,
+                        badgeText = "Overdue",
+                        isOverdue = true
+                    )
+                )
+            }
+
+        // 2. Pending Habits scheduled for Today
+        pendingScheduledHabitsToday.forEach { habit ->
+            result.add(
+                TodayFocusRowItem.HabitItem(
+                    habit = habit,
+                    categoryLabel = FocusCategory.fromKey(habit.category).label,
+                    recurrenceLabel = if (habit.isAlternateDay) "Alt" else "Habit"
+                )
+            )
+        }
+
+        // 3. Due-Today / Scheduled-Today To-Dos
+        todayRelevantTodos
+            .filter { it.bucket != TodoUrgencyBucket.OVERDUE }
+            .forEach { item ->
+                val subj = subjects.find { it.id == item.task.subjectId }
+                result.add(
+                    TodayFocusRowItem.TodoItem(
+                        task = item.task,
+                        subjectCode = subj?.code,
+                        formattedDue = item.formattedDue,
+                        badgeText = item.badgeText,
+                        isOverdue = false
+                    )
+                )
+            }
+
+        result
+    }
+
+    val topItems = remember(combinedTodayItems) { combinedTodayItems.take(3) }
+    val totalPendingToday = combinedTodayItems.size
 
     Box(
         modifier = modifier
@@ -86,22 +189,25 @@ fun TodaysFocusTodoCard(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            // Tappable header -> opens full TodoBottomSheet
+            // Header row: left navigates to Focus tab, right quick '+' opens UnifiedFocusAddSheet
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        CaliperSoundManager.playSnap(view)
-                        CaliperHapticManager.tick(context)
-                        onOpenFullSheet()
-                    }
-                    .padding(vertical = 2.dp)
-                    .testTag("todays_focus_header"),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            onOpenFullSheet()
+                        }
+                        .padding(vertical = 2.dp)
+                        .testTag("todays_focus_header"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.TaskAlt,
                         contentDescription = null,
@@ -116,125 +222,233 @@ fun TodaysFocusTodoCard(
                         fontWeight = FontWeight.Bold
                     )
                     if (overdueCount > 0) {
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(7.dp))
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.dangerRed.copy(alpha = 0.12f))
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "$overdueCount Overdue",
-                                color = colors.dangerRed,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.dangerRed)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "$overdueCount Overdue",
+                            color = colors.dangerRed,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else if (totalPendingToday > 0) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "($totalPendingToday)",
+                            color = colors.textSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (prioritizedPending.isEmpty()) "Add Task" else "View all (${prioritizedPending.size})",
-                        color = colors.primaryAccent,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Spacer(modifier = Modifier.width(4.dp))
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Open To-Do",
+                        contentDescription = "Open Focus",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                // Quick '+' pill -> UnifiedFocusAddSheet
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            onQuickAddFocus()
+                        }
+                        .testTag("todays_focus_quick_add_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Quick Add Habit or To-Do",
                         tint = colors.primaryAccent,
                         modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            if (topTasks.isEmpty()) {
+            if (topItems.isEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "All tasks caught up. Tap to plan assignments or lab work.",
+                    text = if (habits.isEmpty() && prioritizedPendingTodos.isEmpty()) {
+                        "No habits or tasks scheduled for today. Tap + to add one."
+                    } else {
+                        "All habits & tasks for today are done. Tap to open Focus."
+                    },
                     color = colors.textSecondary,
                     fontSize = 11.5.sp
                 )
             } else {
                 Spacer(modifier = Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    topTasks.forEachIndexed { index, item ->
-                        val subject = subjects.find { it.id == item.task.subjectId }
-                        val isOverdue = item.bucket == TodoUrgencyBucket.OVERDUE
+                    topItems.forEachIndexed { index, item ->
+                        when (item) {
+                            is TodayFocusRowItem.HabitItem -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            CaliperSoundManager.playSuccess()
+                                            CaliperHapticManager.successClick(context)
+                                            onToggleHabit(item.habit.id)
+                                        }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                                        .testTag("focus_habit_row_${item.habit.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceVariant)
+                                            .border(
+                                                1.3.dp,
+                                                colors.primaryAccent.copy(alpha = 0.7f),
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {}
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    CaliperSoundManager.playSuccess()
-                                    CaliperHapticManager.successClick(context)
-                                    onToggleTask(item.task.id, true)
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.habit.title,
+                                            color = colors.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.categoryLabel} • ${FocusLogic.recurrenceLabel(item.habit)}",
+                                            color = colors.textSecondary,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.primaryAccent.copy(alpha = 0.12f))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = item.recurrenceLabel,
+                                            color = colors.primaryAccent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
-                                .padding(vertical = 4.dp, horizontal = 2.dp)
-                                .testTag("focus_todo_row_${item.task.id}"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Minimal tactile circular checkbox
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.surfaceVariant)
-                                    .border(
-                                        1.2.dp,
-                                        if (isOverdue) colors.dangerRed.copy(alpha = 0.7f) else colors.textSecondary.copy(alpha = 0.45f),
-                                        CircleShape
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {}
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.task.title,
-                                    color = colors.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        if (subject != null) append("${subject.code} • ")
-                                        append(item.formattedDue)
-                                    },
-                                    color = colors.textSecondary,
-                                    fontSize = 10.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
 
-                            Spacer(modifier = Modifier.width(8.dp))
+                            is TodayFocusRowItem.TodoItem -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            CaliperSoundManager.playSuccess()
+                                            CaliperHapticManager.successClick(context)
+                                            onToggleTask(item.task.id, true)
+                                        }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                                        .testTag("focus_todo_row_${item.task.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceVariant)
+                                            .border(
+                                                1.2.dp,
+                                                colors.textSecondary.copy(alpha = 0.45f),
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {}
 
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (isOverdue) colors.dangerRed.copy(alpha = 0.12f)
-                                        else colors.surfaceVariant
-                                    )
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = if (isOverdue) "Overdue" else item.badgeText,
-                                    color = if (isOverdue) colors.dangerRed else colors.textSecondary,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (item.isOverdue) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(colors.dangerRed)
+                                                )
+                                            }
+                                            Text(
+                                                text = item.task.title,
+                                                color = colors.textPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = buildString {
+                                                if (item.subjectCode != null) {
+                                                    append("${item.subjectCode} • ")
+                                                } else {
+                                                    append("${FocusCategory.fromKey(item.task.category).label} • ")
+                                                }
+                                                append(item.formattedDue)
+                                            },
+                                            color = if (item.isOverdue) colors.dangerRed.copy(alpha = 0.85f) else colors.textSecondary,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.surfaceVariant)
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = item.badgeText,
+                                            color = if (item.isOverdue) colors.dangerRed else colors.textSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
 
-                        if (index < topTasks.lastIndex) {
+                        if (index < topItems.lastIndex) {
                             HorizontalDivider(
                                 color = colors.border,
                                 thickness = 0.5.dp
@@ -242,6 +456,123 @@ fun TodaysFocusTodoCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Compact Daily Time Pulse Bar rendered below the schedule on TodayScreen (v2.2.0).
+ * Displays a thin proportional 5-bucket bar, concise hours summary, and "+ Log" jump pill.
+ */
+@Composable
+fun DailyTimePulseBar(
+    summary: DailyTimeSummary,
+    onLogClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val colors = CaliperTheme.colors
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.border, RoundedCornerShape(20.dp))
+            .clickable {
+                CaliperSoundManager.playSnap(view)
+                CaliperHapticManager.tick(context)
+                onLogClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("today_daily_time_pulse_card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Timelapse,
+                    contentDescription = null,
+                    tint = colors.primaryAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Daily Time Pulse",
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                    .clickable {
+                        CaliperSoundManager.playSnap(view)
+                        CaliperHapticManager.tick(context)
+                        onLogClick()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("today_time_pulse_log_btn")
+            ) {
+                Text(
+                    text = "+ Log",
+                    color = colors.primaryAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        TimeStackedBar(
+            summary = summary,
+            collegeColor = colors.primaryAccent,
+            studyColor = colors.safeGreen,
+            skillsColor = colors.warnAmber,
+            roomColor = colors.offSlate,
+            leakColor = colors.dangerRed,
+            barHeight = 6.dp
+        )
+
+        val summaryLine = if (summary.totalLoggedMinutes == 0) {
+            "No time logged yet — tap + Log to audit today's hours"
+        } else {
+            val studyTotal = summary.selfStudyMinutes + summary.skillsMinutes
+            "College ${FocusLogic.formatHoursDecimal(summary.collegeMinutes)} • Study ${FocusLogic.formatHoursDecimal(studyTotal)} • Leak ${FocusLogic.formatHoursDecimal(summary.timepassMinutes)}"
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = summaryLine,
+                color = colors.textSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (summary.totalLoggedMinutes > 0) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${summary.productiveRatioPercent}% Prod",
+                    color = if (summary.productiveRatioPercent >= 65) colors.safeGreen else colors.warnAmber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

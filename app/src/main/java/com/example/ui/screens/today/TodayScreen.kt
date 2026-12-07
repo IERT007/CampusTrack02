@@ -49,18 +49,21 @@ import com.example.ui.dialogs.HolidayManagerDialog
 import com.example.ui.dialogs.RetroactiveDatePickerDialog
 import com.example.ui.dialogs.WeeklyTimetableEditorDialog
 import com.example.ui.screens.audit.TodoBottomSheet
+import com.example.ui.screens.focus.FocusSubTab
+import com.example.ui.screens.focus.UnifiedFocusAddSheet
 import com.example.ui.theme.CaliperTheme
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /**
- * TodayScreen — CALIPER v2.1 ColorOS Minimal Daily Operations Console
- * Clean 7-day strip, Pinned Today's Focus To-Do card, Exam Day Hero mode,
- * Compact Quick Mark sheet, and Slim Expandable Lecture Cards with One-Tap Substitute.
+ * TodayScreen — CALIPER v2.2 ColorOS Minimal Daily Operations Console
+ * Clean 7-day strip, Unified Today's Focus card (Habits + To-Dos), Exam Day Hero mode,
+ * Compact Quick Mark sheet, Slim Expandable Lecture Cards, and Daily Time Pulse bar.
  */
 @Composable
 fun TodayScreen(
     viewModel: MainViewModel,
+    onOpenFocus: (FocusSubTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -78,6 +81,9 @@ fun TodayScreen(
     val customActivities by viewModel.currentDayActivities.collectAsState()
     val orphanExtraLogs by viewModel.currentDayOrphanExtraLogs.collectAsState()
     val todoTasks by viewModel.todoTasks.collectAsState()
+    val habits by viewModel.habits.collectAsState()
+    val habitLogs by viewModel.habitLogs.collectAsState()
+    val dailyTimeSummary by viewModel.selectedDateTimeSummary.collectAsState()
     val allExams by viewModel.exams.collectAsState()
     val currentDayExams by viewModel.currentDayExams.collectAsState()
 
@@ -88,6 +94,7 @@ fun TodayScreen(
     var showAddExamDialog by remember { mutableStateOf(false) }
     var showQuickMarkSheet by remember { mutableStateOf(false) }
     var showTodoBottomSheet by remember { mutableStateOf(false) }
+    var showUnifiedFocusAddSheet by remember { mutableStateOf(false) }
     var showWeeklyTimetableDialog by remember { mutableStateOf(false) }
     var showHolidayManagerDialog by remember { mutableStateOf(false) }
     var showDatePickerDialog by remember { mutableStateOf(false) }
@@ -394,15 +401,21 @@ fun TodayScreen(
             }
         }
 
-        // 2. Pinned Front To-Do Strip ("Today's Focus")
+        // 2. Unified Today's Focus Strip (Habits + To-Dos)
         item {
             TodaysFocusTodoCard(
                 tasks = todoTasks,
                 subjects = subjects,
+                habits = habits,
+                habitLogs = habitLogs,
                 onToggleTask = { id, completed ->
                     viewModel.toggleTodoTaskCompleted(id, completed)
                 },
-                onOpenFullSheet = { showTodoBottomSheet = true }
+                onToggleHabit = { habitId ->
+                    viewModel.toggleHabitDone(habitId, todayStr, true, false)
+                },
+                onOpenFullSheet = { onOpenFocus(FocusSubTab.HABITS) },
+                onQuickAddFocus = { showUnifiedFocusAddSheet = true }
             )
         }
 
@@ -822,6 +835,15 @@ fun TodayScreen(
                 }
             }
         }
+
+        // Compact Daily Time Pulse Bar (v2.2.0)
+        item {
+            Spacer(modifier = Modifier.height(2.dp))
+            DailyTimePulseBar(
+                summary = dailyTimeSummary,
+                onLogClick = { onOpenFocus(FocusSubTab.TIME_LOG) }
+            )
+        }
     }
 
     // --- Modals & Bottom Sheets ---
@@ -834,6 +856,33 @@ fun TodayScreen(
             onMarkCollegeOff = { viewModel.markMassBunkOrOff("college_holiday") },
             onOpenTimetable = { showWeeklyTimetableDialog = true },
             onOpenHolidays = { showHolidayManagerDialog = true }
+        )
+    }
+
+    if (showUnifiedFocusAddSheet) {
+        UnifiedFocusAddSheet(
+            editingHabit = null,
+            defaultRepeatOn = true,
+            onDismiss = { showUnifiedFocusAddSheet = false },
+            onSaveHabit = { title, category, daysCsv, isAlt, anchor, existingId ->
+                viewModel.saveHabit(
+                    title = title,
+                    category = category,
+                    daysOfWeekCsv = daysCsv,
+                    isAlternateDay = isAlt,
+                    anchorDate = anchor,
+                    existingId = existingId
+                )
+            },
+            onSaveTodo = { title, category, dueMillis, scheduledDate ->
+                viewModel.addTodoTask(
+                    title = title,
+                    subjectId = null,
+                    dueDateTimeMillis = dueMillis,
+                    category = category,
+                    scheduledDate = scheduledDate
+                )
+            }
         )
     }
 

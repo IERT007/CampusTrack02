@@ -291,6 +291,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val notes: StateFlow<List<QuickNoteEntity>> = repository.allNotes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val habits: StateFlow<List<HabitEntity>> = repository.allHabits
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val habitLogs: StateFlow<List<HabitLogEntity>> = repository.allHabitLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val timeLogs: StateFlow<List<TimeLogEntity>> = repository.allTimeLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val selectedDateTimeSummary: StateFlow<com.example.domain.DailyTimeSummary> = combine(
+        combine(selectedDate, logs, slots) { d, l, s -> Triple(d, l, s) },
+        combine(extraSlots, rescheduleOverrides, timeLogs) { e, o, t -> Triple(e, o, t) }
+    ) { first, second ->
+        val (dateStr, logList, slotList) = first
+        val (extraList, overrideList, timeLogList) = second
+        com.example.domain.FocusLogic.buildDailyTimeSummary(
+            dateStr = dateStr,
+            logs = logList,
+            regularSlots = slotList,
+            extraSlots = extraList,
+            overrides = overrideList,
+            timeLogs = timeLogList
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        com.example.domain.DailyTimeSummary(
+            date = LocalDate.now().format(dateFormatter),
+            collegeMinutes = 0,
+            selfStudyMinutes = 0,
+            skillsMinutes = 0,
+            roomMinutes = 0,
+            timepassMinutes = 0
+        )
+    )
+
     private fun guardWritable(): Boolean {
         if (isActiveSemesterArchived.value) {
             Toast.makeText(
@@ -1284,7 +1320,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addTodoTask(
         title: String,
         subjectId: Long?,
-        dueDateTimeMillis: Long
+        dueDateTimeMillis: Long,
+        category: String = "GENERAL",
+        scheduledDate: String? = null
     ) {
         if (!guardWritable()) return
         val semId = activeSemesterId.value
@@ -1298,7 +1336,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         dueDateTimeMillis = dueDateTimeMillis,
                         isCompleted = false,
                         createdAt = System.currentTimeMillis(),
-                        semesterId = semId
+                        semesterId = semId,
+                        category = category,
+                        scheduledDate = scheduledDate,
+                        completedAt = null
                     )
                 )
                 com.example.audio.CaliperSoundManager.playSuccess()
@@ -1752,6 +1793,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteExam(examId)
             com.example.audio.CaliperSoundManager.playThud()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    // --- Focus Module Actions (Habits & 24-Hour Time Log) ---
+    fun saveHabit(
+        title: String,
+        category: String,
+        daysOfWeekCsv: String,
+        isAlternateDay: Boolean,
+        anchorDate: String = LocalDate.now().format(dateFormatter),
+        existingId: Long = 0L
+    ) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val entity = HabitEntity(
+                id = existingId,
+                title = trimmed,
+                category = category.ifBlank { "GENERAL" },
+                daysOfWeekCsv = daysOfWeekCsv.ifBlank { "1,2,3,4,5,6,7" },
+                isAlternateDay = isAlternateDay,
+                anchorDate = anchorDate.ifBlank { LocalDate.now().format(dateFormatter) },
+                createdAt = System.currentTimeMillis(),
+                isArchived = false
+            )
+            if (existingId == 0L) {
+                repository.addHabit(entity)
+            } else {
+                repository.updateHabit(entity)
+            }
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.successClick(getApplication())
+        }
+    }
+
+    fun toggleHabitDone(
+        habitId: Long,
+        date: String,
+        completed: Boolean,
+        isBonus: Boolean = false
+    ) {
+        viewModelScope.launch {
+            repository.setHabitCompletedForDate(
+                habitId = habitId,
+                date = date,
+                completed = completed,
+                isBonus = isBonus
+            )
+            if (completed) {
+                com.example.audio.CaliperSoundManager.playSuccess()
+                com.example.audio.CaliperHapticManager.successClick(getApplication())
+            } else {
+                com.example.audio.CaliperSoundManager.playSnap()
+                com.example.audio.CaliperHapticManager.tick(getApplication())
+            }
+        }
+    }
+
+    fun shiftHabitAlternateCycleByOneDay(habit: HabitEntity) {
+        viewModelScope.launch {
+            val currentAnchor = runCatching {
+                LocalDate.parse(habit.anchorDate, dateFormatter)
+            }.getOrElse { LocalDate.now() }
+            val shifted = currentAnchor.plusDays(1).format(dateFormatter)
+            repository.updateHabitAnchorDate(habit.id, shifted)
+            com.example.audio.CaliperSoundManager.playSnap()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun deleteHabit(habitId: Long) {
+        viewModelScope.launch {
+            repository.deleteHabit(habitId)
+            com.example.audio.CaliperSoundManager.playThud()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun adjustTimeLog(
+        date: String,
+        bucket: String,
+        deltaMinutes: Int
+    ) {
+        viewModelScope.launch {
+            repository.adjustTimeLogMinutes(
+                date = date,
+                bucket = bucket,
+                deltaMinutes = deltaMinutes
+            )
+            if (deltaMinutes > 0) {
+                com.example.audio.CaliperSoundManager.playSnap()
+            } else {
+                com.example.audio.CaliperSoundManager.playPip()
+            }
             com.example.audio.CaliperHapticManager.tick(getApplication())
         }
     }

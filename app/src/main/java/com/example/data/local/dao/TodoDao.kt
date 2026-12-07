@@ -29,8 +29,8 @@ interface TodoDao {
     @Update
     suspend fun updateTodoTask(task: TodoTaskEntity)
 
-    @Query("UPDATE todo_tasks SET isCompleted = :completed WHERE id = :id")
-    suspend fun updateTodoCompletion(id: Long, completed: Boolean)
+    @Query("UPDATE todo_tasks SET isCompleted = :completed, completedAt = :completedAt WHERE id = :id")
+    suspend fun updateTodoCompletion(id: Long, completed: Boolean, completedAt: Long? = if (completed) System.currentTimeMillis() else null)
 
     @Delete
     suspend fun deleteTodoTask(task: TodoTaskEntity)

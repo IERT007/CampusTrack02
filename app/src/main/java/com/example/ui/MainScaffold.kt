@@ -33,14 +33,16 @@ import com.example.ui.components.MainTopBar
 import com.example.ui.dialogs.OtaUpdateDialog
 import com.example.ui.navigation.AppTab
 import com.example.ui.screens.audit.AuditScreen
+import com.example.ui.screens.focus.FocusScreen
+import com.example.ui.screens.focus.FocusSubTab
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.subjects.SafeZoneScreen
 import com.example.ui.screens.today.TodayScreen
 import com.example.ui.theme.CaliperTheme
 
 /**
- * MainScaffold — CALIPER v2.0 3-Tab Container
- * Centered ultra-compact floating bottom pill (216.dp x 50.dp) with spring sliding indicator.
+ * MainScaffold — CALIPER v2.2 4-Tab Container
+ * Centered compact floating bottom pill (288.dp x 52.dp) with spring sliding indicator.
  */
 @Composable
 fun MainScaffold(
@@ -52,6 +54,7 @@ fun MainScaffold(
     val colors = CaliperTheme.colors
 
     var currentTab by remember { mutableStateOf(AppTab.TODAY) }
+    var activeFocusSubTab by remember { mutableStateOf(FocusSubTab.HABITS) }
     var showSettingsScreen by remember { mutableStateOf(false) }
 
     if (showSettingsScreen) {
@@ -140,10 +143,23 @@ fun MainScaffold(
                 ) {
                     when (currentTab) {
                         AppTab.TODAY -> {
-                            TodayScreen(viewModel = viewModel)
+                            TodayScreen(
+                                viewModel = viewModel,
+                                onOpenFocus = { targetSubTab ->
+                                    activeFocusSubTab = targetSubTab
+                                    currentTab = AppTab.FOCUS
+                                }
+                            )
                         }
                         AppTab.SAFE_ZONE -> {
                             SafeZoneScreen(viewModel = viewModel)
+                        }
+                        AppTab.FOCUS -> {
+                            FocusScreen(
+                                viewModel = viewModel,
+                                activeSubTab = activeFocusSubTab,
+                                onSubTabChange = { activeFocusSubTab = it }
+                            )
                         }
                         AppTab.AUDIT -> {
                             AuditScreen(
@@ -192,8 +208,8 @@ fun CompactFloatingGlassNavBar(
     val tabs = AppTab.entries
     val selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
 
-    // Pill outer width = 216.dp; horizontal padding = 6.dp each side -> 204.dp track -> 3 slots of 68.dp each
-    val indicatorWidth = 68.dp
+    // Pill outer width = 288.dp; horizontal padding = 6.dp each side -> 276.dp track -> 4 slots of 69.dp each
+    val indicatorWidth = 69.dp
     val indicatorOffset by animateDpAsState(
         targetValue = indicatorWidth * selectedIndex,
         animationSpec = spring(
@@ -205,8 +221,8 @@ fun CompactFloatingGlassNavBar(
 
     Box(
         modifier = modifier
-            .width(216.dp)
-            .height(52.dp)
+            .width(288.dp)
+            .height(54.dp)
             .clip(CircleShape)
             .background(if (colors.isDark) colors.surfaceVariant.copy(alpha = 0.96f) else colors.surface)
             .border(0.5.dp, colors.border, CircleShape)
@@ -224,7 +240,7 @@ fun CompactFloatingGlassNavBar(
                 .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
         )
 
-        // 3 Equal-Width Navigation Tab Targets
+        // 4 Equal-Width Navigation Tab Targets
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically
@@ -265,7 +281,8 @@ fun CompactFloatingGlassNavBar(
                             fontSize = 9.5.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             color = itemTint,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

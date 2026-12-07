@@ -37,6 +37,9 @@ class CampusRepository(
     val allOverrides: Flow<List<RescheduleOverrideEntity>> = db.rescheduleOverrideDao().getAllOverrides()
     val allTodoTasks: Flow<List<TodoTaskEntity>> = db.todoDao().getAllTodoTasks()
     val allExams: Flow<List<ExamEntity>> = db.examDao().getAllExams()
+    val allHabits: Flow<List<HabitEntity>> = db.habitDao().getAllHabits()
+    val allHabitLogs: Flow<List<HabitLogEntity>> = db.habitLogDao().getAllHabitLogs()
+    val allTimeLogs: Flow<List<TimeLogEntity>> = db.timeLogDao().getAllTimeLogs()
 
     // --- Multi-Semester Profile Operations ---
     suspend fun ensureDefaultSemesterExists() = withContext(Dispatchers.IO) {
@@ -485,12 +488,89 @@ class CampusRepository(
     }
 
     suspend fun toggleTodoTaskCompleted(id: Long, completed: Boolean) = withContext(Dispatchers.IO) {
-        db.todoDao().updateTodoCompletion(id, completed)
+        val completedAt = if (completed) System.currentTimeMillis() else null
+        db.todoDao().updateTodoCompletion(id, completed, completedAt)
         triggerSilentAutoBackup()
     }
 
     suspend fun deleteTodoTask(id: Long) = withContext(Dispatchers.IO) {
         db.todoDao().deleteTodoTaskById(id)
+        triggerSilentAutoBackup()
+    }
+
+    // --- Focus Module: Habits, HabitLogs & 24-Hour TimeLog CRUD ---
+    suspend fun addHabit(habit: HabitEntity): Long = withContext(Dispatchers.IO) {
+        val id = db.habitDao().insertHabit(habit)
+        triggerSilentAutoBackup()
+        id
+    }
+
+    suspend fun updateHabit(habit: HabitEntity) = withContext(Dispatchers.IO) {
+        db.habitDao().updateHabit(habit)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun updateHabitAnchorDate(habitId: Long, newAnchorDate: String) = withContext(Dispatchers.IO) {
+        db.habitDao().updateAnchorDate(habitId, newAnchorDate)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun setHabitArchived(habitId: Long, archived: Boolean) = withContext(Dispatchers.IO) {
+        db.habitDao().setArchived(habitId, archived)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun deleteHabit(habitId: Long) = withContext(Dispatchers.IO) {
+        db.habitLogDao().deleteLogsForHabit(habitId)
+        db.habitDao().deleteHabitById(habitId)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun setHabitCompletedForDate(
+        habitId: Long,
+        date: String,
+        completed: Boolean,
+        isBonus: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        if (completed) {
+            db.habitLogDao().deleteHabitLog(habitId, date)
+            db.habitLogDao().upsertHabitLog(
+                HabitLogEntity(
+                    habitId = habitId,
+                    date = date,
+                    status = if (isBonus) "BONUS_DONE" else "DONE",
+                    completedAt = System.currentTimeMillis()
+                )
+            )
+        } else {
+            db.habitLogDao().deleteHabitLog(habitId, date)
+        }
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun adjustTimeLogMinutes(
+        date: String,
+        bucket: String,
+        deltaMinutes: Int,
+        note: String? = null
+    ) = withContext(Dispatchers.IO) {
+        val existing = db.timeLogDao().getTimeLog(date, bucket)
+        val currentMins = existing?.durationMinutes ?: 0
+        val updatedMins = (currentMins + deltaMinutes).coerceIn(0, 24 * 60)
+        if (updatedMins == 0) {
+            db.timeLogDao().deleteTimeLog(date, bucket)
+        } else {
+            db.timeLogDao().upsertTimeLog(
+                TimeLogEntity(
+                    id = existing?.id ?: 0L,
+                    date = date,
+                    bucket = bucket,
+                    durationMinutes = updatedMins,
+                    note = note ?: existing?.note.orEmpty(),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
         triggerSilentAutoBackup()
     }
 
@@ -646,6 +726,9 @@ class CampusRepository(
         db.rescheduleOverrideDao().deleteAllOverrides()
         db.testRecordDao().deleteAllTestRecords()
         db.examDao().deleteAllExams()
+        db.habitLogDao().deleteAllHabitLogs()
+        db.habitDao().deleteAllHabits()
+        db.timeLogDao().deleteAllTimeLogs()
         if (!preserveSemesters) {
             db.semesterDao().deleteAllSemesters()
         }
@@ -699,7 +782,7 @@ class CampusRepository(
     suspend fun exportToJson(): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "Caliper")
-        root.put("version", 5)
+        root.put("version", 6)
         root.put("timestamp", System.currentTimeMillis())
 
         // 0. Semesters
@@ -870,6 +953,9 @@ class CampusRepository(
             obj.put("isCompleted", todo.isCompleted)
             obj.put("createdAt", todo.createdAt)
             obj.put("semesterId", todo.semesterId)
+            obj.put("category", todo.category)
+            obj.put("scheduledDate", todo.scheduledDate ?: JSONObject.NULL)
+            obj.put("completedAt", todo.completedAt ?: JSONObject.NULL)
             todoArray.put(obj)
         }
         root.put("todo_tasks", todoArray)
@@ -940,6 +1026,52 @@ class CampusRepository(
             examsArray.put(obj)
         }
         root.put("exams", examsArray)
+
+        // 14. Focus Habits
+        val habitsList = db.habitDao().getAllHabitsDirect()
+        val habitsArray = JSONArray()
+        for (h in habitsList) {
+            val obj = JSONObject()
+            obj.put("id", h.id)
+            obj.put("title", h.title)
+            obj.put("category", h.category)
+            obj.put("daysOfWeekCsv", h.daysOfWeekCsv)
+            obj.put("isAlternateDay", h.isAlternateDay)
+            obj.put("anchorDate", h.anchorDate)
+            obj.put("createdAt", h.createdAt)
+            obj.put("isArchived", h.isArchived)
+            habitsArray.put(obj)
+        }
+        root.put("habits", habitsArray)
+
+        // 15. Focus Habit Logs
+        val habitLogsList = db.habitLogDao().getAllHabitLogsDirect()
+        val habitLogsArray = JSONArray()
+        for (hl in habitLogsList) {
+            val obj = JSONObject()
+            obj.put("id", hl.id)
+            obj.put("habitId", hl.habitId)
+            obj.put("date", hl.date)
+            obj.put("status", hl.status)
+            obj.put("completedAt", hl.completedAt)
+            habitLogsArray.put(obj)
+        }
+        root.put("habitLogs", habitLogsArray)
+
+        // 16. Daily 24-Hour Time Logs
+        val timeLogsList = db.timeLogDao().getAllTimeLogsDirect()
+        val timeLogsArray = JSONArray()
+        for (tl in timeLogsList) {
+            val obj = JSONObject()
+            obj.put("id", tl.id)
+            obj.put("date", tl.date)
+            obj.put("bucket", tl.bucket)
+            obj.put("durationMinutes", tl.durationMinutes)
+            obj.put("note", tl.note)
+            obj.put("updatedAt", tl.updatedAt)
+            timeLogsArray.put(obj)
+        }
+        root.put("timeLogs", timeLogsArray)
 
         root.toString(2)
     }
@@ -1168,7 +1300,10 @@ class CampusRepository(
                             dueDateTimeMillis = obj.optLong("dueDateTimeMillis", System.currentTimeMillis()),
                             isCompleted = obj.optBoolean("isCompleted", false),
                             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                            semesterId = obj.optLong("semesterId", 1L)
+                            semesterId = obj.optLong("semesterId", 1L),
+                            category = obj.optString("category", "GENERAL").ifBlank { "GENERAL" },
+                            scheduledDate = if (obj.isNull("scheduledDate")) null else obj.optString("scheduledDate").ifBlank { null },
+                            completedAt = if (obj.isNull("completedAt")) null else obj.optLong("completedAt")
                         )
                     )
                 }
@@ -1260,6 +1395,78 @@ class CampusRepository(
                     )
                 }
                 if (list.isNotEmpty()) db.examDao().insertExams(list)
+            }
+
+            // 14. Focus Habits (backward-compatible: missing in v2.0.x/v2.1.x defaults to empty)
+            if (root.has("habits")) {
+                val array = root.getJSONArray("habits")
+                val list = mutableListOf<HabitEntity>()
+                val fallbackDate = java.time.LocalDate.now().toString()
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    list.add(
+                        HabitEntity(
+                            id = obj.optLong("id", 0L),
+                            title = obj.getString("title"),
+                            category = obj.optString("category", "GENERAL"),
+                            daysOfWeekCsv = obj.optString("daysOfWeekCsv", "1,2,3,4,5,6,7"),
+                            isAlternateDay = obj.optBoolean("isAlternateDay", false),
+                            anchorDate = obj.optString("anchorDate", fallbackDate).ifBlank { fallbackDate },
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                            isArchived = obj.optBoolean("isArchived", false)
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) db.habitDao().insertHabits(list)
+            }
+
+            // 15. Focus Habit Logs (supports both camelCase & snake_case keys)
+            val habitLogsKey = when {
+                root.has("habitLogs") -> "habitLogs"
+                root.has("habit_logs") -> "habit_logs"
+                else -> null
+            }
+            if (habitLogsKey != null) {
+                val array = root.getJSONArray(habitLogsKey)
+                val list = mutableListOf<HabitLogEntity>()
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    list.add(
+                        HabitLogEntity(
+                            id = obj.optLong("id", 0L),
+                            habitId = obj.getLong("habitId"),
+                            date = obj.getString("date"),
+                            status = obj.optString("status", "DONE"),
+                            completedAt = obj.optLong("completedAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) db.habitLogDao().insertHabitLogs(list)
+            }
+
+            // 16. Daily 24-Hour Time Logs (supports both camelCase & snake_case keys)
+            val timeLogsKey = when {
+                root.has("timeLogs") -> "timeLogs"
+                root.has("time_logs") -> "time_logs"
+                else -> null
+            }
+            if (timeLogsKey != null) {
+                val array = root.getJSONArray(timeLogsKey)
+                val list = mutableListOf<TimeLogEntity>()
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    list.add(
+                        TimeLogEntity(
+                            id = obj.optLong("id", 0L),
+                            date = obj.getString("date"),
+                            bucket = obj.getString("bucket"),
+                            durationMinutes = obj.optInt("durationMinutes", 0),
+                            note = obj.optString("note", ""),
+                            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) db.timeLogDao().insertTimeLogs(list)
             }
 
             triggerSilentAutoBackup(enqueueCloudSync = triggerCloudSync)

@@ -16,5 +16,8 @@ data class TodoTaskEntity(
     val dueDateTimeMillis: Long,
     val isCompleted: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val semesterId: Long = 1L
+    val semesterId: Long = 1L,
+    val category: String = "GENERAL",
+    val scheduledDate: String? = null,
+    val completedAt: Long? = null
 )
