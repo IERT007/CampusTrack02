@@ -5,6 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,11 +28,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.audio.CaliperHapticManager
+import com.example.audio.CaliperSoundManager
 import com.example.data.local.entity.AttendanceLogEntity
 import com.example.data.local.entity.ExtraSlotEntity
 import com.example.data.local.entity.HabitEntity
@@ -37,24 +45,32 @@ import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TimeBlockEntity
+import com.example.data.local.entity.TimeCategoryEntity
 import com.example.data.local.entity.TimetableSlotEntity
 import com.example.data.local.entity.TodoTaskEntity
 import com.example.domain.DayHabitChipState
 import com.example.domain.FocusLogic
 import com.example.domain.SevenDayInsights
-import com.example.domain.TimeLogBucket
+import com.example.domain.TimeImpactType
+import com.example.ui.screens.focus.EssentialAccentColor
+import com.example.ui.screens.focus.SleepAccentColor
 import com.example.ui.screens.focus.TimeStackedBar
+import com.example.ui.screens.focus.parseHexColorSafe
 import com.example.ui.theme.CaliperTheme
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.max
 
 /**
- * Sections 2 & 3 of the Unified Day Audit Dossier:
+ * Sections 2 & 3 of the Unified Day Audit Dossier (v2.4.2):
  * - Section 2: Habits Snapshot (X / Y Scheduled Done + Bonus + inline color-coded chips)
- * - Section 3: Hourly Time & Completed Tasks Snapshot (TimeStackedBar, Productive %, collapsible Time Blocks + Completed To-Dos)
+ * - Section 3: 24-Hour Time & Completed Tasks Snapshot (4-group TimeStackedBar, Discretionary Productive %,
+ *   Overnight sleep & custom category blocks + Completed To-Dos)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,6 +87,7 @@ fun UnifiedDayDossierHabitsAndTimeSections(
     overrides: List<RescheduleOverrideEntity>,
     subjects: List<SubjectEntity>,
     use24HourFormat: Boolean,
+    timeCategories: List<TimeCategoryEntity> = FocusLogic.defaultTimeCategories(),
     modifier: Modifier = Modifier
 ) {
     val colors = CaliperTheme.colors
@@ -96,10 +113,20 @@ fun UnifiedDayDossierHabitsAndTimeSections(
         )
     }
 
+    val categoryLookup = remember(timeCategories) {
+        timeCategories.associateBy { it.name.lowercase(Locale.ENGLISH) }
+    }
+
+    // Overnight sleep blocks pinned at the top, followed by daytime chronological blocks
     val dayManualBlocks = remember(timeBlocks, dateStr) {
-        timeBlocks
-            .filter { it.date == dateStr && it.endMinute > it.startMinute }
+        val valid = timeBlocks.filter { it.date == dateStr && FocusLogic.resolveDurationMinutes(it) > 0 }
+        val overnight = valid
+            .filter { it.isOvernight && it.startMinute > it.endMinute }
+            .sortedBy { it.endMinute }
+        val daytime = valid
+            .filter { !(it.isOvernight && it.startMinute > it.endMinute) }
             .sortedBy { it.startMinute }
+        overnight + daytime
     }
 
     val completedTodosOnDate = remember(todoTasks, dateStr) {
@@ -295,6 +322,11 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                     ratio >= 40 -> colors.warnAmber
                     else -> colors.dangerRed
                 }
+                val badgeText = when {
+                    ratio != null -> "$ratio% Productive • ${FocusLogic.formatMinutesCompact(timeSummary.totalLoggedMinutes)}"
+                    timeSummary.isRoutineOnly -> "Routine Only • ${FocusLogic.formatMinutesCompact(timeSummary.totalLoggedMinutes)}"
+                    else -> "No Data"
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -302,7 +334,7 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = if (ratio == null) "No Data" else "$ratio% Productive • ${FocusLogic.formatMinutesCompact(timeSummary.totalLoggedMinutes)}",
+                        text = badgeText,
                         color = pillColor,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
@@ -314,51 +346,64 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                 summary = timeSummary,
                 collegeColor = colors.primaryAccent,
                 studyColor = colors.safeGreen,
-                skillsColor = colors.warnAmber,
-                roomColor = colors.offSlate,
+                skillsColor = colors.safeGreen,
+                roomColor = EssentialAccentColor,
+                sleepColor = SleepAccentColor,
                 leakColor = colors.dangerRed,
                 barHeight = 8.dp
             )
 
-            // Compact inline breakdown metrics when data exists
+            // Compact inline breakdown metrics for College, Productive, Essential, Sleep, Leak
             if (timeSummary.hasLoggedData) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (timeSummary.collegeMinutes > 0) {
                         MiniTimeStat("College", FocusLogic.formatHoursDecimal(timeSummary.collegeMinutes), colors.primaryAccent)
                     }
-                    if (timeSummary.selfStudyMinutes > 0) {
-                        MiniTimeStat("Study", FocusLogic.formatHoursDecimal(timeSummary.selfStudyMinutes), colors.safeGreen)
+                    val manualProd = (timeSummary.productiveMinutes - timeSummary.collegeMinutes).coerceAtLeast(0)
+                    if (manualProd > 0) {
+                        MiniTimeStat("Productive", FocusLogic.formatHoursDecimal(manualProd), colors.safeGreen)
                     }
-                    if (timeSummary.skillsMinutes > 0) {
-                        MiniTimeStat("Skills", FocusLogic.formatHoursDecimal(timeSummary.skillsMinutes), colors.warnAmber)
+                    if (timeSummary.effectiveEssentialMinutes > 0) {
+                        MiniTimeStat("Essential", FocusLogic.formatHoursDecimal(timeSummary.effectiveEssentialMinutes), EssentialAccentColor)
                     }
-                    if (timeSummary.timepassMinutes > 0) {
-                        MiniTimeStat("Leak", FocusLogic.formatHoursDecimal(timeSummary.timepassMinutes), colors.dangerRed)
+                    if (timeSummary.sleepMinutes > 0) {
+                        MiniTimeStat("Sleep", FocusLogic.formatHoursDecimal(timeSummary.sleepMinutes), SleepAccentColor)
+                    }
+                    if (timeSummary.leakMinutes > 0) {
+                        MiniTimeStat("Leak", FocusLogic.formatHoursDecimal(timeSummary.leakMinutes), colors.dangerRed)
                     }
                 }
             }
 
-            // Chronological Manual Time Blocks preview / collapsible list
+            // Chronological Manual Time Blocks preview / collapsible list (including Essential & Sleep)
             if (dayManualBlocks.isNotEmpty()) {
-                val visibleBlocks = if (expandAllBlocks || dayManualBlocks.size <= 3) {
+                val visibleBlocks = if (expandAllBlocks || dayManualBlocks.size <= 4) {
                     dayManualBlocks
                 } else {
-                    dayManualBlocks.take(3)
+                    dayManualBlocks.take(4)
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     visibleBlocks.forEach { blk ->
-                        val bucket = TimeLogBucket.entries.find { it.key == blk.bucket } ?: TimeLogBucket.SELF_STUDY
-                        val accent = when (bucket) {
-                            TimeLogBucket.SELF_STUDY -> colors.safeGreen
-                            TimeLogBucket.SKILLS -> colors.warnAmber
-                            TimeLogBucket.ROOM -> colors.offSlate
-                            TimeLogBucket.TIMEPASS -> colors.dangerRed
+                        val catName = FocusLogic.resolveCategoryName(blk)
+                        val impact = FocusLogic.resolveImpactType(blk)
+                        val dur = FocusLogic.resolveDurationMinutes(blk)
+                        val isOvernight = blk.isOvernight && blk.startMinute > blk.endMinute
+                        val catEntity = categoryLookup[catName.lowercase(Locale.ENGLISH)]
+                        val impactColor = when (impact) {
+                            TimeImpactType.PRODUCTIVE -> colors.safeGreen
+                            TimeImpactType.ESSENTIAL -> EssentialAccentColor
+                            TimeImpactType.SLEEP -> SleepAccentColor
+                            TimeImpactType.LEAK -> colors.dangerRed
                         }
-                        val timeRange = "${FocusLogic.formatMinuteOfDay(blk.startMinute, use24HourFormat)} – ${FocusLogic.formatMinuteOfDay(blk.endMinute, use24HourFormat)}"
+                        val accent = parseHexColorSafe(catEntity?.colorHex, impactColor)
+                        val startLabel = FocusLogic.formatMinuteOfDay(blk.startMinute, use24HourFormat) + if (isOvernight) " (prev)" else ""
+                        val endLabel = FocusLogic.formatMinuteOfDay(blk.endMinute, use24HourFormat)
+                        val timeRange = "$startLabel – $endLabel"
 
                         Row(
                             modifier = Modifier
@@ -380,18 +425,27 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                                         .clip(CircleShape)
                                         .background(accent)
                                 )
-                                Text(
-                                    text = "$timeRange • ${blk.title}",
-                                    color = colors.textPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "$timeRange • ${blk.title}",
+                                        color = colors.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (blk.note.isNotBlank()) "$catName • ${blk.note}" else "$catName • ${impact.label}",
+                                        color = colors.textSecondary,
+                                        fontSize = 9.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = FocusLogic.formatMinutesCompact(blk.endMinute - blk.startMinute),
+                                text = FocusLogic.formatMinutesCompact(dur),
                                 color = accent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
@@ -399,7 +453,7 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                         }
                     }
 
-                    if (dayManualBlocks.size > 3) {
+                    if (dayManualBlocks.size > 4) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -504,18 +558,82 @@ private fun MiniTimeStat(label: String, value: String, color: Color) {
 }
 
 /**
- * Native Jetpack Compose 7-Day Productivity & Habit Analytics Card (v2.3.0).
- * Zero third-party chart libraries: uses native Canvas + rounded tonal surfaces.
+ * Interactive, Scrollable 60-Day Productivity & Life Audit Insights Card (v2.4.2).
+ * Zero third-party chart libraries: built strictly with native Compose LazyRow, Canvas, Box, and Row.
+ * - Fixed left Y-axis with >= 20% dynamic headroom (zero bar/badge overlap)
+ * - Smooth 60-day horizontal sliding with dynamic date-range chip & "Today" jump pill
+ * - Tap-to-inspect top summary strip above the chart canvas + "View Day" dossier jump
+ * - 2x2 KPI Grid: Avg Study/Day, Avg Sleep, Habit Rate, Total Leak
  */
 @Composable
 fun SevenDayInsightsCard(
     insights: SevenDayInsights,
+    onSelectDate: ((LocalDate) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     val colors = CaliperTheme.colors
+    val coroutineScope = rememberCoroutineScope()
+
     val productiveColor = colors.safeGreen
     val leakColor = colors.dangerRed
     val goalLineColor = colors.primaryAccent
+    val essentialColor = EssentialAccentColor.copy(alpha = 0.42f)
+    val sleepColor = SleepAccentColor.copy(alpha = 0.42f)
+
+    val days = insights.days
+    val initialIndex = remember(days.size) { (days.size - 7).coerceAtLeast(0) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+
+    var selectedDate by remember(days.lastOrNull()?.date) {
+        mutableStateOf(days.lastOrNull()?.date ?: LocalDate.now())
+    }
+    var showFullDayBase by remember { mutableStateOf(false) }
+
+    val selectedPoint = remember(days, selectedDate) {
+        days.firstOrNull { it.date == selectedDate } ?: days.lastOrNull()
+    }
+
+    val rangeFormatter = remember { DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH) }
+    val inspectFormatter = remember { DateTimeFormatter.ofPattern("EEE, dd MMM", Locale.ENGLISH) }
+
+    // Dynamically track visible window date range & whether user scrolled away from latest week
+    val visibleWindowInfo by remember(days) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty() || days.isEmpty()) {
+                Triple("", false, days.takeLast(7))
+            } else {
+                val firstIdx = visible.first().index.coerceIn(0, days.lastIndex)
+                val lastIdx = visible.last().index.coerceIn(firstIdx, days.lastIndex)
+                val label = "${days[firstIdx].date.format(rangeFormatter)} – ${days[lastIdx].date.format(rangeFormatter)}"
+                val isAwayFromToday = lastIdx < days.lastIndex - 1
+                Triple(label, isAwayFromToday, days.subList(firstIdx, lastIdx + 1))
+            }
+        }
+    }
+    val dateRangeLabel = visibleWindowInfo.first
+    val isScrolledAway = visibleWindowInfo.second
+    val visibleDays = visibleWindowInfo.third
+
+    // Dynamic Y-axis scaling with >= 20% headroom above tallest visible bar & goal line
+    val maxVisibleMinutes = remember(visibleDays, showFullDayBase) {
+        visibleDays.maxOfOrNull { pt ->
+            if (showFullDayBase) pt.productiveMinutes + pt.leakMinutes + pt.essentialMinutes + pt.sleepMinutes
+            else pt.productiveMinutes + pt.leakMinutes
+        } ?: 0
+    }
+    val rawCeilingMinutes = max(
+        (max(maxVisibleMinutes, insights.dailyGoalMinutes) * 1.25f).toInt(),
+        360 // minimum 6h scale so 0h / 2h / 4h / 6h or 0h / 3h / 6h looks balanced
+    )
+    // Round up to clean multiple of 3h (180m) so 4 Y-axis ticks (0, 1/3, 2/3, max) are always clean whole hours
+    val chartMaxHours = (ceil(rawCeilingMinutes / 180.0).toInt() * 3).coerceIn(6, 24)
+    val chartMaxMinutes = (chartMaxHours * 60).toFloat()
+    val yTickHours = listOf(chartMaxHours, (chartMaxHours * 2) / 3, chartMaxHours / 3, 0)
+
+    val chartHeightDp = 136.dp
 
     Column(
         modifier = modifier
@@ -525,9 +643,9 @@ fun SevenDayInsightsCard(
             .border(0.5.dp, colors.border, RoundedCornerShape(22.dp))
             .padding(16.dp)
             .testTag("seven_day_insights_card"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header + Peak Focus Window Tag
+        // 1. Header + Dynamic Date Range Chip + Quick "Today" Jump Pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -535,7 +653,8 @@ fun SevenDayInsightsCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Insights,
@@ -545,21 +664,334 @@ fun SevenDayInsightsCard(
                 )
                 Column {
                     Text(
-                        text = "7-Day Insights",
+                        text = "Insights",
                         color = colors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Productive vs Leak hours • Goal ${FocusLogic.formatHoursDecimal(insights.dailyGoalMinutes)}/day",
+                        text = "Goal ${FocusLogic.formatHoursDecimal(insights.dailyGoalMinutes)}/day • Slide for 60d",
                         color = colors.textSecondary,
-                        fontSize = 10.5.sp
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isScrolledAway) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.primaryAccent.copy(alpha = 0.16f))
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem((days.size - 7).coerceAtLeast(0))
+                                }
+                                days.lastOrNull()?.date?.let { selectedDate = it }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("insights_jump_today_btn")
+                    ) {
+                        Text(
+                            text = "Today",
+                            color = colors.primaryAccent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (dateRangeLabel.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceVariant)
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("insights_date_range_chip")
+                    ) {
+                        Text(
+                            text = dateRangeLabel,
+                            color = colors.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Tap-to-Inspect Summary Strip (Fixed ABOVE chart canvas — zero overlap!)
+        selectedPoint?.let { pt ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("insights_inspect_strip"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = pt.date.format(inspectFormatter),
+                        color = colors.textPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Prod ${FocusLogic.formatHoursDecimal(pt.productiveMinutes)} • Ess ${FocusLogic.formatHoursDecimal(pt.essentialMinutes)} • Sleep ${FocusLogic.formatHoursDecimal(pt.sleepMinutes)} • Leak ${FocusLogic.formatHoursDecimal(pt.leakMinutes)}",
+                        color = colors.textSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (onSelectDate != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.primaryAccent.copy(alpha = 0.14f))
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                onSelectDate(pt.date)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("insights_view_day_btn")
+                    ) {
+                        Text(
+                            text = "View Day",
+                            color = colors.primaryAccent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Fixed Left Y-Axis + Horizontal Scrollable 60-Day Bar Chart
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(chartHeightDp + 32.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                // Slim Fixed Y-Axis Hour Labels
+                Column(
+                    modifier = Modifier
+                        .width(28.dp)
+                        .height(chartHeightDp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End
+                ) {
+                    yTickHours.forEach { hr ->
+                        Text(
+                            text = "${hr}h",
+                            color = colors.textMuted,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
+                }
+
+                // Chart Grid Backdrop + Scrollable 60-Day Columns
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    // Horizontal dashed reference lines + Study Goal dashed line
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(chartHeightDp)
+                    ) {
+                        val h = size.height
+                        val w = size.width
+                        // 3 subtle horizontal gridlines (top, 2/3, 1/3) + solid baseline
+                        listOf(0f, 1f / 3f, 2f / 3f).forEach { frac ->
+                            val y = h * frac
+                            drawLine(
+                                color = colors.divider.copy(alpha = 0.65f),
+                                start = Offset(0f, y),
+                                end = Offset(w, y),
+                                strokeWidth = 0.7.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                            )
+                        }
+                        drawLine(
+                            color = colors.divider,
+                            start = Offset(0f, h),
+                            end = Offset(w, h),
+                            strokeWidth = 1.dp.toPx()
+                        )
+
+                        // Study Goal Dashed Line
+                        val goalRatio = (insights.dailyGoalMinutes.toFloat() / chartMaxMinutes).coerceIn(0.05f, 0.92f)
+                        val goalY = h * (1f - goalRatio)
+                        drawLine(
+                            color = goalLineColor.copy(alpha = 0.65f),
+                            start = Offset(0f, goalY),
+                            end = Offset(w, goalY),
+                            strokeWidth = 1.2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+                        )
+                    }
+
+                    // Smooth 60-Day Horizontal LazyRow
+                    LazyRow(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("insights_60day_lazyrow"),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(items = days, key = { it.date.toString() }) { pt ->
+                            val isSelected = pt.date == selectedDate
+                            val isTodayBar = pt.date == days.lastOrNull()?.date
+
+                            Column(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) colors.primaryAccent.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        CaliperSoundManager.playSnap(view)
+                                        CaliperHapticManager.tick(context)
+                                        selectedDate = pt.date
+                                    }
+                                    .padding(horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                // Bar Canvas
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(chartHeightDp)
+                                ) {
+                                    val chartH = size.height
+                                    val barW = (size.width * 0.56f).coerceIn(14.dp.toPx(), 22.dp.toPx())
+                                    val leftX = (size.width - barW) / 2f
+                                    val cornerPx = 5.dp.toPx()
+                                    val segGap = 1.5.dp.toPx()
+
+                                    val segments = buildList {
+                                        if (showFullDayBase) {
+                                            if (pt.sleepMinutes > 0) add(pt.sleepMinutes to sleepColor)
+                                            if (pt.essentialMinutes > 0) add(pt.essentialMinutes to essentialColor)
+                                        }
+                                        if (pt.productiveMinutes > 0) add(pt.productiveMinutes to productiveColor)
+                                        if (pt.leakMinutes > 0) add(pt.leakMinutes to leakColor)
+                                    }
+
+                                    if (segments.isEmpty()) {
+                                        val stubH = 4.dp.toPx()
+                                        drawRoundRect(
+                                            color = colors.surfaceVariant,
+                                            topLeft = Offset(leftX, chartH - stubH),
+                                            size = Size(barW, stubH),
+                                            cornerRadius = CornerRadius(cornerPx, cornerPx)
+                                        )
+                                    } else {
+                                        var cursorY = chartH
+                                        segments.forEachIndexed { idx, (mins, segColor) ->
+                                            val rawH = (mins.toFloat() / chartMaxMinutes) * chartH
+                                            val clampedH = rawH.coerceAtLeast(3.5.dp.toPx())
+                                            val topY = (cursorY - clampedH).coerceAtLeast(2.dp.toPx())
+                                            val drawH = (cursorY - topY).coerceAtLeast(0f)
+                                            if (drawH > 0f) {
+                                                drawRoundRect(
+                                                    color = segColor,
+                                                    topLeft = Offset(leftX, topY),
+                                                    size = Size(barW, drawH),
+                                                    cornerRadius = CornerRadius(cornerPx, cornerPx)
+                                                )
+                                            }
+                                            cursorY = topY - if (idx < segments.lastIndex) segGap else 0f
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                // Day Letter + Day of Month
+                                Text(
+                                    text = pt.dayShortLabel,
+                                    color = when {
+                                        isSelected -> colors.primaryAccent
+                                        isTodayBar -> colors.textPrimary
+                                        else -> colors.textSecondary
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = if (isSelected || isTodayBar) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = pt.date.dayOfMonth.toString(),
+                                    color = if (isSelected) colors.primaryAccent else colors.textMuted,
+                                    fontSize = 9.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Legend + Compact Toggle for Optional Muted Essential/Sleep Base
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChartLegendDot("Productive", productiveColor)
+                    ChartLegendDot("Leak", leakColor)
+                    ChartLegendDot("Goal", goalLineColor)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (showFullDayBase) colors.primaryAccent.copy(alpha = 0.14f) else colors.surfaceVariant)
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            showFullDayBase = !showFullDayBase
+                        }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("insights_toggle_all24h")
+                ) {
+                    Text(
+                        text = if (showFullDayBase) "+ Ess & Sleep ON" else "+ Ess & Sleep",
+                        color = if (showFullDayBase) colors.primaryAccent else colors.textSecondary,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
 
-        // Peak Focus Window Tag Pill
+        // 4. Peak Focus Window Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -595,160 +1027,47 @@ fun SevenDayInsightsCard(
             )
         }
 
-        // Native Compose 7-Day Stacked Bar Chart with Daily Goal Dashed Reference Line
-        val maxDataMinutes = insights.days.maxOfOrNull { it.productiveMinutes + it.leakMinutes } ?: 0
-        val chartMaxMinutes = max(insights.dailyGoalMinutes + 60, max(maxDataMinutes, 240)).toFloat()
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(126.dp)
-                    .padding(top = 6.dp)
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val chartHeight = size.height
-                    val chartWidth = size.width
-                    val count = insights.days.size.coerceAtLeast(1)
-                    val slotWidth = chartWidth / count
-                    val barWidth = (slotWidth * 0.44f).coerceIn(14.dp.toPx(), 26.dp.toPx())
-                    val cornerPx = 5.dp.toPx()
-
-                    // Subtle baseline
-                    drawLine(
-                        color = colors.divider,
-                        start = Offset(0f, chartHeight),
-                        end = Offset(chartWidth, chartHeight),
-                        strokeWidth = 1.dp.toPx()
-                    )
-
-                    // Horizontal dashed reference line at dailyStudyGoalMinutes
-                    val goalRatio = (insights.dailyGoalMinutes.toFloat() / chartMaxMinutes).coerceIn(0.05f, 0.95f)
-                    val goalY = chartHeight * (1f - goalRatio)
-                    drawLine(
-                        color = goalLineColor.copy(alpha = 0.55f),
-                        start = Offset(0f, goalY),
-                        end = Offset(chartWidth, goalY),
-                        strokeWidth = 1.2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                    )
-
-                    // 7 Stacked Bars (Productive bottom, Leak stacked above)
-                    insights.days.forEachIndexed { idx, pt ->
-                        val centerX = slotWidth * idx + slotWidth / 2f
-                        val leftX = centerX - barWidth / 2f
-
-                        val prodH = (pt.productiveMinutes.toFloat() / chartMaxMinutes) * chartHeight
-                        val leakH = (pt.leakMinutes.toFloat() / chartMaxMinutes) * chartHeight
-
-                        if (prodH <= 0f && leakH <= 0f) {
-                            // Subtle neutral empty slot stub
-                            val stubH = 4.dp.toPx()
-                            drawRoundRect(
-                                color = colors.surfaceVariant,
-                                topLeft = Offset(leftX, chartHeight - stubH),
-                                size = Size(barWidth, stubH),
-                                cornerRadius = CornerRadius(cornerPx, cornerPx)
-                            )
-                        } else {
-                            if (prodH > 0f) {
-                                val clampedProdH = prodH.coerceAtLeast(4.dp.toPx())
-                                drawRoundRect(
-                                    color = productiveColor,
-                                    topLeft = Offset(leftX, chartHeight - clampedProdH),
-                                    size = Size(barWidth, clampedProdH),
-                                    cornerRadius = CornerRadius(cornerPx, cornerPx)
-                                )
-                            }
-                            if (leakH > 0f) {
-                                val gap = if (prodH > 0f) 2.dp.toPx() else 0f
-                                val clampedLeakH = leakH.coerceAtLeast(4.dp.toPx())
-                                val topY = (chartHeight - prodH - gap - clampedLeakH).coerceAtLeast(0f)
-                                drawRoundRect(
-                                    color = leakColor,
-                                    topLeft = Offset(leftX, topY),
-                                    size = Size(barWidth, clampedLeakH),
-                                    cornerRadius = CornerRadius(cornerPx, cornerPx)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Goal Reference Label Overlay (top-right subtle badge)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(goalLineColor.copy(alpha = 0.12f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "Goal ${FocusLogic.formatHoursDecimal(insights.dailyGoalMinutes)}",
-                        color = goalLineColor,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            // Day labels row (aligned with 7 bars)
-            Row(modifier = Modifier.fillMaxWidth()) {
-                insights.days.forEachIndexed { index, pt ->
-                    val isTodayBar = index == insights.days.lastIndex
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = pt.dayShortLabel,
-                            color = if (isTodayBar) colors.primaryAccent else colors.textSecondary,
-                            fontSize = 10.5.sp,
-                            fontWeight = if (isTodayBar) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
-
-            // Compact Chart Legend
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ChartLegendDot("Productive", productiveColor)
-                Spacer(modifier = Modifier.width(14.dp))
-                ChartLegendDot("Leak", leakColor)
-                Spacer(modifier = Modifier.width(14.dp))
-                ChartLegendDot("Study Goal", goalLineColor)
-            }
-        }
-
-        // 3 Compact KPI Tiles
-        Row(
+        // 5. Updated 2x2 KPI Grid: Avg Study/Day | Avg Sleep | Habit Rate | Total Leak
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("seven_day_kpi_row"),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            InsightKpiTile(
-                label = "Avg Study/Day",
-                value = FocusLogic.formatHoursDecimal(insights.avgStudyMinutesPerDay),
-                accent = colors.safeGreen,
-                modifier = Modifier.weight(1f)
-            )
-            InsightKpiTile(
-                label = "Habit Rate",
-                value = insights.habitCompletionRatePercent?.let { "$it%" } ?: "--",
-                accent = colors.primaryAccent,
-                modifier = Modifier.weight(1f)
-            )
-            InsightKpiTile(
-                label = "Total Leak",
-                value = FocusLogic.formatHoursDecimal(insights.totalLeakMinutes),
-                accent = if (insights.totalLeakMinutes > 0) colors.dangerRed else colors.textSecondary,
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InsightKpiTile(
+                    label = "Avg Study/Day",
+                    value = FocusLogic.formatHoursDecimal(insights.avgStudyMinutesPerDay),
+                    accent = colors.safeGreen,
+                    modifier = Modifier.weight(1f)
+                )
+                InsightKpiTile(
+                    label = "Avg Sleep",
+                    value = insights.avgSleepMinutesPerDay?.let { FocusLogic.formatHoursDecimal(it) } ?: "--",
+                    accent = SleepAccentColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InsightKpiTile(
+                    label = "Habit Rate",
+                    value = insights.habitCompletionRatePercent?.let { "$it%" } ?: "--",
+                    accent = colors.primaryAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                InsightKpiTile(
+                    label = "Total Leak",
+                    value = FocusLogic.formatHoursDecimal(insights.totalLeakMinutes),
+                    accent = if (insights.totalLeakMinutes > 0) colors.dangerRed else colors.textSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }

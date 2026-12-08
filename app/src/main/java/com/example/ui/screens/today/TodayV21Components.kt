@@ -552,17 +552,23 @@ fun DailyTimePulseBar(
             summary = summary,
             collegeColor = colors.primaryAccent,
             studyColor = colors.safeGreen,
-            skillsColor = colors.warnAmber,
-            roomColor = colors.offSlate,
+            skillsColor = colors.safeGreen,
+            roomColor = com.example.ui.screens.focus.EssentialAccentColor,
+            sleepColor = com.example.ui.screens.focus.SleepAccentColor,
             leakColor = colors.dangerRed,
             barHeight = 6.dp
         )
 
         val summaryLine = if (summary.totalLoggedMinutes == 0) {
-            "No time logged yet — tap + Log to audit today's hours"
+            "No time logged yet — tap + Log to audit today's 24 hours"
         } else {
-            val studyTotal = summary.selfStudyMinutes + summary.skillsMinutes
-            "College ${FocusLogic.formatHoursDecimal(summary.collegeMinutes)} • Study ${FocusLogic.formatHoursDecimal(studyTotal)} • Leak ${FocusLogic.formatHoursDecimal(summary.timepassMinutes)}"
+            val parts = buildList {
+                if (summary.productiveMinutes > 0) add("Prod ${FocusLogic.formatHoursDecimal(summary.productiveMinutes)}")
+                if (summary.effectiveEssentialMinutes > 0) add("Ess ${FocusLogic.formatHoursDecimal(summary.effectiveEssentialMinutes)}")
+                if (summary.sleepMinutes > 0) add("Sleep ${FocusLogic.formatHoursDecimal(summary.sleepMinutes)}")
+                if (summary.leakMinutes > 0) add("Leak ${FocusLogic.formatHoursDecimal(summary.leakMinutes)}")
+            }
+            parts.joinToString(" • ")
         }
 
         Row(
@@ -591,6 +597,14 @@ fun DailyTimePulseBar(
                     },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
+                )
+            } else if (summary.isRoutineOnly) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Routine",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             } else {
                 Spacer(modifier = Modifier.width(8.dp))

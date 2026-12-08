@@ -83,6 +83,7 @@ fun AuditScreen(
     val habits by viewModel.habits.collectAsState()
     val habitLogs by viewModel.habitLogs.collectAsState()
     val timeBlocks by viewModel.timeBlocks.collectAsState()
+    val timeCategories by viewModel.timeCategories.collectAsState()
     val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
     val is24HourFormat by viewModel.is24HourFormat.collectAsState()
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
@@ -934,15 +935,16 @@ fun AuditScreen(
                         extraSlots = extraSlots,
                         overrides = rescheduleOverrides,
                         subjects = subjects,
-                        use24HourFormat = is24HourFormat
+                        use24HourFormat = is24HourFormat,
+                        timeCategories = timeCategories
                     )
                 }
             }
         }
 
-        // 4B. 7-Day Productivity & Habit Analytics Card (Native Compose)
+        // 4B. Interactive 60-Day Scrollable Productivity & Life Audit Insights Card (Native Compose)
         item {
-            val sevenDayInsights = remember(
+            val sixtyDayInsights = remember(
                 todayDate,
                 logs,
                 slots,
@@ -962,10 +964,17 @@ fun AuditScreen(
                     timeBlocks = timeBlocks,
                     habits = habits,
                     habitLogs = habitLogs,
-                    dailyStudyGoalMinutes = dailyStudyGoalMinutes
+                    dailyStudyGoalMinutes = dailyStudyGoalMinutes,
+                    historyDays = 60
                 )
             }
-            SevenDayInsightsCard(insights = sevenDayInsights)
+            SevenDayInsightsCard(
+                insights = sixtyDayInsights,
+                onSelectDate = { tappedDate ->
+                    selectedAuditDate = tappedDate
+                    displayedMonth = YearMonth.from(tappedDate)
+                }
+            )
         }
 
         // 5. Global Cumulative Metrics Tally

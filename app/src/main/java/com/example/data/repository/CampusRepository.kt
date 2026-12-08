@@ -41,6 +41,7 @@ class CampusRepository(
     val allHabitLogs: Flow<List<HabitLogEntity>> = db.habitLogDao().getAllHabitLogs()
     val allTimeLogs: Flow<List<TimeLogEntity>> = db.timeLogDao().getAllTimeLogs()
     val allTimeBlocks: Flow<List<TimeBlockEntity>> = db.timeBlockDao().getAllTimeBlocks()
+    val allTimeCategories: Flow<List<TimeCategoryEntity>> = db.timeCategoryDao().getAllCategories()
     val allJarvisMemories: Flow<List<JarvisMemoryEntity>> = db.jarvisMemoryDao().getAllMemories()
 
     // --- Multi-Semester Profile Operations ---
@@ -592,6 +593,66 @@ class CampusRepository(
         triggerSilentAutoBackup()
     }
 
+    // --- 24-Hour Custom Time Categories CRUD (v2.4.2) ---
+    suspend fun ensureDefaultTimeCategoriesExist() = withContext(Dispatchers.IO) {
+        val existing = db.timeCategoryDao().getAllCategoriesDirect()
+        if (existing.isEmpty()) {
+            db.timeCategoryDao().insertCategoriesIgnore(com.example.domain.FocusLogic.defaultTimeCategories())
+        }
+    }
+
+    suspend fun getAllTimeCategoriesDirect(): List<TimeCategoryEntity> = withContext(Dispatchers.IO) {
+        ensureDefaultTimeCategoriesExist()
+        db.timeCategoryDao().getAllCategoriesDirect()
+    }
+
+    suspend fun addTimeCategory(
+        name: String,
+        impactType: String,
+        colorHex: String
+    ): TimeCategoryEntity = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        val existing = db.timeCategoryDao().getAllCategoriesDirect()
+        val already = existing.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+        if (already != null) {
+            val updated = already.copy(
+                impactType = impactType,
+                colorHex = colorHex,
+                isHidden = false
+            )
+            db.timeCategoryDao().updateCategory(updated)
+            triggerSilentAutoBackup()
+            return@withContext updated
+        }
+        val nextSort = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val entity = TimeCategoryEntity(
+            name = cleanName,
+            impactType = impactType,
+            colorHex = colorHex,
+            isDefault = false,
+            isHidden = false,
+            sortOrder = nextSort
+        )
+        val id = db.timeCategoryDao().insertCategory(entity)
+        triggerSilentAutoBackup()
+        entity.copy(id = id)
+    }
+
+    suspend fun updateTimeCategory(category: TimeCategoryEntity) = withContext(Dispatchers.IO) {
+        db.timeCategoryDao().updateCategory(category)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun setTimeCategoryHidden(categoryId: Long, hidden: Boolean) = withContext(Dispatchers.IO) {
+        db.timeCategoryDao().setHidden(categoryId, hidden)
+        triggerSilentAutoBackup()
+    }
+
+    suspend fun deleteTimeCategory(categoryId: Long) = withContext(Dispatchers.IO) {
+        db.timeCategoryDao().deleteCategoryById(categoryId)
+        triggerSilentAutoBackup()
+    }
+
     // --- Project Jarvis Persistent Memories CRUD (Synced in Schema v2; API keys strictly excluded) ---
     suspend fun getAllJarvisMemoriesDirect(): List<JarvisMemoryEntity> = withContext(Dispatchers.IO) {
         db.jarvisMemoryDao().getAllMemoriesDirect()
@@ -759,11 +820,13 @@ class CampusRepository(
 
     suspend fun checkAndInitializeDefaultData() = withContext(Dispatchers.IO) {
         ensureDefaultSemesterExists()
+        ensureDefaultTimeCategoriesExist()
     }
 
     suspend fun preloadDefaultIertData(semesterId: Long = 1L) = withContext(Dispatchers.IO) {
         ensureDefaultSemesterExists()
         clearAllData(preserveSemesters = true)
+        ensureDefaultTimeCategoriesExist()
 
         db.subjectDao().insertSubjects(IertDefaultData.defaultSubjects.map { it.copy(semesterId = semesterId) })
         db.timetableSlotDao().insertSlots(IertDefaultData.createDefaultSlots().map { it.copy(semesterId = semesterId) })
@@ -791,6 +854,7 @@ class CampusRepository(
         db.timeBlockDao().deleteAllTimeBlocks()
         db.jarvisMemoryDao().deleteAllMemories()
         if (!preserveSemesters) {
+            db.timeCategoryDao().deleteAllCategories()
             db.semesterDao().deleteAllSemesters()
         }
     }
@@ -1151,7 +1215,7 @@ class CampusRepository(
         }
         root.put("timeLogs", timeLogsArray)
 
-        // 17. Chronological Hourly Time Blocks (v2.2.1)
+        // 17. Chronological 24-Hour Time Blocks (v2.2.1 -> v2.4.2)
         val timeBlocksList = db.timeBlockDao().getAllTimeBlocksDirect()
         val timeBlocksArray = JSONArray()
         for (tb in timeBlocksList) {
@@ -1163,9 +1227,30 @@ class CampusRepository(
             obj.put("title", tb.title)
             obj.put("bucket", tb.bucket)
             obj.put("createdAt", tb.createdAt)
+            obj.put("categoryName", com.example.domain.FocusLogic.resolveCategoryName(tb))
+            obj.put("impactType", com.example.domain.FocusLogic.resolveImpactType(tb).key)
+            obj.put("isOvernight", tb.isOvernight)
+            obj.put("durationMinutes", com.example.domain.FocusLogic.resolveDurationMinutes(tb))
+            obj.put("note", tb.note)
             timeBlocksArray.put(obj)
         }
         root.put("timeBlocks", timeBlocksArray)
+
+        // 17B. Unlimited Custom Time Categories (v2.4.2)
+        val timeCategoriesList = db.timeCategoryDao().getAllCategoriesDirect()
+        val timeCategoriesArray = JSONArray()
+        for (tc in timeCategoriesList) {
+            val obj = JSONObject()
+            obj.put("id", tc.id)
+            obj.put("name", tc.name)
+            obj.put("impactType", tc.impactType)
+            obj.put("colorHex", tc.colorHex)
+            obj.put("isDefault", tc.isDefault)
+            obj.put("isHidden", tc.isHidden)
+            obj.put("sortOrder", tc.sortOrder)
+            timeCategoriesArray.put(obj)
+        }
+        root.put("timeCategories", timeCategoriesArray)
 
         // 18. Project Jarvis Memories (v2.4.0 — strictly NO API keys ever exported)
         val jarvisMemoriesList = db.jarvisMemoryDao().getAllMemoriesDirect()
@@ -1580,7 +1665,7 @@ class CampusRepository(
                 if (list.isNotEmpty()) db.timeLogDao().insertTimeLogs(list)
             }
 
-            // 17. Chronological Hourly Time Blocks (backward-compatible: missing in v2.0.1–v2.2.0 defaults to empty)
+            // 17. Chronological 24-Hour Time Blocks (100% backward-compatible with v2.0.1–v2.4.1 snapshots)
             val timeBlocksKey = when {
                 root.has("timeBlocks") -> "timeBlocks"
                 root.has("time_blocks") -> "time_blocks"
@@ -1591,8 +1676,42 @@ class CampusRepository(
                 val list = mutableListOf<TimeBlockEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
+                    val isOvernight = obj.optBoolean("isOvernight", false)
                     val sMin = obj.optInt("startMinute", 0).coerceIn(0, 1439)
-                    val eMin = obj.optInt("endMinute", (sMin + 30).coerceAtMost(1440)).coerceIn(sMin + 1, 1440)
+                    val rawEnd = obj.optInt("endMinute", (sMin + 30).coerceAtMost(1440))
+                    val eMin = if (isOvernight) {
+                        rawEnd.coerceIn(0, 1440)
+                    } else {
+                        rawEnd.coerceIn(sMin + 1, 1440)
+                    }
+                    val bucket = obj.optString("bucket", "SELF_STUDY").ifBlank { "SELF_STUDY" }
+                    val rawCat = obj.optString("categoryName", "").trim()
+                    val resolvedCat = rawCat.ifBlank {
+                        when (bucket.uppercase()) {
+                            "SELF_STUDY" -> "Self-Study"
+                            "SKILLS" -> "Skills"
+                            "ROOM" -> "Room"
+                            "TIMEPASS" -> "Timepass"
+                            else -> "Self-Study"
+                        }
+                    }
+                    val rawImpact = obj.optString("impactType", "").trim().uppercase()
+                    val resolvedImpact = if (rawImpact in listOf("PRODUCTIVE", "ESSENTIAL", "SLEEP", "LEAK")) {
+                        rawImpact
+                    } else {
+                        when (bucket.uppercase()) {
+                            "SELF_STUDY", "SKILLS" -> "PRODUCTIVE"
+                            "ROOM" -> "ESSENTIAL"
+                            "TIMEPASS" -> "LEAK"
+                            else -> "PRODUCTIVE"
+                        }
+                    }
+                    val explicitDur = obj.optInt("durationMinutes", 0)
+                    val resolvedDur = if (explicitDur > 0) {
+                        explicitDur
+                    } else {
+                        com.example.domain.FocusLogic.computeDurationMinutes(sMin, eMin, isOvernight)
+                    }
                     list.add(
                         TimeBlockEntity(
                             id = obj.optLong("id", 0L),
@@ -1600,13 +1719,51 @@ class CampusRepository(
                             startMinute = sMin,
                             endMinute = eMin,
                             title = obj.optString("title", "Focus Block").ifBlank { "Focus Block" },
-                            bucket = obj.optString("bucket", "SELF_STUDY"),
-                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                            bucket = bucket,
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                            categoryName = resolvedCat,
+                            impactType = resolvedImpact,
+                            isOvernight = isOvernight,
+                            durationMinutes = resolvedDur,
+                            note = obj.optString("note", "")
                         )
                     )
                 }
                 if (list.isNotEmpty()) db.timeBlockDao().insertTimeBlocks(list)
             }
+
+            // 17B. Custom Time Categories (v2.4.2; missing in v2.0.1–v2.4.1 snapshots seeds defaults cleanly)
+            val timeCategoriesKey = when {
+                root.has("timeCategories") -> "timeCategories"
+                root.has("time_categories") -> "time_categories"
+                else -> null
+            }
+            if (timeCategoriesKey != null) {
+                val array = root.getJSONArray(timeCategoriesKey)
+                val list = mutableListOf<TimeCategoryEntity>()
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val catName = obj.optString("name", "").trim()
+                    if (catName.isNotEmpty()) {
+                        val impact = obj.optString("impactType", "ESSENTIAL").uppercase().let {
+                            if (it in listOf("PRODUCTIVE", "ESSENTIAL", "SLEEP", "LEAK")) it else "ESSENTIAL"
+                        }
+                        list.add(
+                            TimeCategoryEntity(
+                                id = obj.optLong("id", 0L),
+                                name = catName,
+                                impactType = impact,
+                                colorHex = obj.optString("colorHex", "#3B82F6").ifBlank { "#3B82F6" },
+                                isDefault = obj.optBoolean("isDefault", false),
+                                isHidden = obj.optBoolean("isHidden", false),
+                                sortOrder = obj.optInt("sortOrder", i)
+                            )
+                        )
+                    }
+                }
+                if (list.isNotEmpty()) db.timeCategoryDao().insertCategories(list)
+            }
+            ensureDefaultTimeCategoriesExist()
 
             // 18. Project Jarvis Memories (backward-compatible: missing in v2.0.1–v2.3.0 defaults to empty)
             val jarvisMemoriesKey = when {

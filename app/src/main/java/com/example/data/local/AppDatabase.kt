@@ -31,9 +31,10 @@ import com.example.data.local.entity.*
         HabitLogEntity::class,
         TimeLogEntity::class,
         TimeBlockEntity::class,
+        TimeCategoryEntity::class,
         JarvisMemoryEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -58,6 +59,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun habitLogDao(): HabitLogDao
     abstract fun timeLogDao(): TimeLogDao
     abstract fun timeBlockDao(): TimeBlockDao
+    abstract fun timeCategoryDao(): TimeCategoryDao
     abstract fun jarvisMemoryDao(): JarvisMemoryDao
     fun scheduleDao(): ScheduleDao = extraSlotDao()
 
@@ -267,6 +269,90 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private fun seedDefaultTimeCategoriesSql(db: SupportSQLiteDatabase) {
+            val defaults = listOf(
+                arrayOf("Self-Study", "PRODUCTIVE", "#22C55E", 1, 0, 0),
+                arrayOf("Skills", "PRODUCTIVE", "#F59E0B", 1, 0, 1),
+                arrayOf("Workout", "PRODUCTIVE", "#14B8A6", 1, 0, 2),
+                arrayOf("Cooking", "ESSENTIAL", "#F97316", 1, 0, 3),
+                arrayOf("Meals / Lunch", "ESSENTIAL", "#EAB308", 1, 0, 4),
+                arrayOf("Commute", "ESSENTIAL", "#3B82F6", 1, 0, 5),
+                arrayOf("Room", "ESSENTIAL", "#64748B", 1, 0, 6),
+                arrayOf("Market / Outing", "ESSENTIAL", "#06B6D4", 1, 0, 7),
+                arrayOf("Friends / Family", "ESSENTIAL", "#EC4899", 1, 0, 8),
+                arrayOf("Night Sleep", "SLEEP", "#6366F1", 1, 0, 9),
+                arrayOf("Afternoon Nap", "SLEEP", "#8B5CF6", 1, 0, 10),
+                arrayOf("Timepass", "LEAK", "#EF4444", 1, 0, 11)
+            )
+            for (row in defaults) {
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `time_categories`
+                    (`name`, `impactType`, `colorHex`, `isDefault`, `isHidden`, `sortOrder`)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """.trimIndent(),
+                    row
+                )
+            }
+        }
+
+        /**
+         * Explicit non-destructive migration from v12 -> v13 (Caliper v2.4.2 "24-Hour Life Audit"):
+         * - Creates `time_categories` table with unique index on `name` and seeds 12 default categories.
+         * - Extends `time_blocks` with `categoryName`, `impactType`, `isOvernight`, `durationMinutes`, and `note`,
+         *   cleanly backfilling all prior rows from their legacy `bucket` and start/end minutes.
+         */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `time_categories` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `impactType` TEXT NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `isHidden` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS `index_time_categories_name`
+                    ON `time_categories` (`name`)
+                """.trimIndent())
+                seedDefaultTimeCategoriesSql(db)
+
+                db.execSQL("ALTER TABLE `time_blocks` ADD COLUMN `categoryName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `time_blocks` ADD COLUMN `impactType` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `time_blocks` ADD COLUMN `isOvernight` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `time_blocks` ADD COLUMN `durationMinutes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `time_blocks` ADD COLUMN `note` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("""
+                    UPDATE `time_blocks`
+                    SET
+                        `categoryName` = CASE `bucket`
+                            WHEN 'SELF_STUDY' THEN 'Self-Study'
+                            WHEN 'SKILLS' THEN 'Skills'
+                            WHEN 'ROOM' THEN 'Room'
+                            WHEN 'TIMEPASS' THEN 'Timepass'
+                            ELSE 'Self-Study'
+                        END,
+                        `impactType` = CASE `bucket`
+                            WHEN 'SELF_STUDY' THEN 'PRODUCTIVE'
+                            WHEN 'SKILLS' THEN 'PRODUCTIVE'
+                            WHEN 'ROOM' THEN 'ESSENTIAL'
+                            WHEN 'TIMEPASS' THEN 'LEAK'
+                            ELSE 'PRODUCTIVE'
+                        END,
+                        `durationMinutes` = CASE
+                            WHEN `endMinute` > `startMinute` THEN (`endMinute` - `startMinute`)
+                            ELSE 0
+                        END
+                    WHERE `categoryName` = ''
+                """.trimIndent())
+            }
+        }
+
         private val seedDefaultSemesterCallback = object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -274,6 +360,7 @@ abstract class AppDatabase : RoomDatabase() {
                     INSERT OR IGNORE INTO `semesters` (`id`, `name`, `startDate`, `endDate`, `isActive`, `isArchived`)
                     VALUES (1, 'Semester 3 • Tool Engg', '2026-09-19', '2026-12-15', 1, 0)
                 """.trimIndent())
+                seedDefaultTimeCategoriesSql(db)
             }
         }
 
@@ -291,7 +378,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .addCallback(seedDefaultSemesterCallback)
                     .build()

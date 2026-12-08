@@ -57,7 +57,9 @@ fun FocusScreen(
     val extraSlots by viewModel.extraSlots.collectAsState()
     val overrides by viewModel.rescheduleOverrides.collectAsState()
     val timeBlocks by viewModel.timeBlocks.collectAsState()
+    val timeCategories by viewModel.timeCategories.collectAsState()
     val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+    val is24HourFormat by viewModel.is24HourFormat.collectAsState()
 
     var showUnifiedAddSheet by remember { mutableStateOf(false) }
     var editingHabit by remember { mutableStateOf<HabitEntity?>(null) }
@@ -227,17 +229,38 @@ fun FocusScreen(
                         overrides = overrides,
                         subjects = subjects,
                         timeBlocks = timeBlocks,
+                        timeCategories = timeCategories,
                         habits = habits,
                         habitLogs = habitLogs,
                         dailyStudyGoalMinutes = dailyStudyGoalMinutes,
+                        use24HourFormat = is24HourFormat,
                         onUpdateDailyStudyGoal = { minutes ->
                             viewModel.setDailyStudyGoalMinutes(minutes)
                         },
-                        onSaveTimeBlock = { date, startMin, endMin, title, bucket, existingId ->
-                            viewModel.saveTimeBlock(date, startMin, endMin, title, bucket, existingId)
+                        onSaveTimeBlock = { date, startMin, endMin, title, categoryName, impactType, isOvernight, note, existingId ->
+                            viewModel.saveTimeBlock(
+                                date = date,
+                                startMinute = startMin,
+                                endMinute = endMin,
+                                title = title,
+                                existingId = existingId,
+                                categoryName = categoryName,
+                                impactType = impactType,
+                                isOvernight = isOvernight,
+                                note = note
+                            )
                         },
                         onDeleteTimeBlock = { id ->
                             viewModel.deleteTimeBlock(id)
+                        },
+                        onCreateCategory = { name, impactType, colorHex, onCreated ->
+                            viewModel.addTimeCategory(name, impactType, colorHex, onCreated)
+                        },
+                        onUpdateCategory = { cat ->
+                            viewModel.updateTimeCategory(cat)
+                        },
+                        onHideOrDeleteCategory = { cat ->
+                            viewModel.hideOrDeleteTimeCategory(cat)
                         }
                     )
                 }

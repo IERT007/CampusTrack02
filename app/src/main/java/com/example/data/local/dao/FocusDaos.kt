@@ -8,6 +8,7 @@ import androidx.room.Update
 import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.TimeBlockEntity
+import com.example.data.local.entity.TimeCategoryEntity
 import com.example.data.local.entity.TimeLogEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -111,4 +112,34 @@ interface TimeBlockDao {
 
     @Query("DELETE FROM time_blocks")
     suspend fun deleteAllTimeBlocks()
+}
+
+@Dao
+interface TimeCategoryDao {
+    @Query("SELECT * FROM time_categories ORDER BY sortOrder ASC, id ASC")
+    fun getAllCategories(): Flow<List<TimeCategoryEntity>>
+
+    @Query("SELECT * FROM time_categories ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAllCategoriesDirect(): List<TimeCategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategory(category: TimeCategoryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCategoriesIgnore(categories: List<TimeCategoryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategories(categories: List<TimeCategoryEntity>)
+
+    @Update
+    suspend fun updateCategory(category: TimeCategoryEntity)
+
+    @Query("UPDATE time_categories SET isHidden = :hidden WHERE id = :id")
+    suspend fun setHidden(id: Long, hidden: Boolean)
+
+    @Query("DELETE FROM time_categories WHERE id = :id")
+    suspend fun deleteCategoryById(id: Long)
+
+    @Query("DELETE FROM time_categories")
+    suspend fun deleteAllCategories()
 }

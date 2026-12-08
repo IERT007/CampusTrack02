@@ -7,6 +7,7 @@ import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TimeBlockEntity
+import com.example.data.local.entity.TimeCategoryEntity
 import com.example.data.local.entity.TimeLogEntity
 import com.example.data.local.entity.TimetableSlotEntity
 import java.time.DayOfWeek
@@ -26,6 +27,18 @@ enum class FocusCategory(val key: String, val label: String) {
     companion object {
         fun fromKey(key: String?): FocusCategory =
             entries.find { it.key.equals(key, ignoreCase = true) } ?: GENERAL
+    }
+}
+
+enum class TimeImpactType(val key: String, val label: String) {
+    PRODUCTIVE("PRODUCTIVE", "Productive"),
+    ESSENTIAL("ESSENTIAL", "Essential"),
+    SLEEP("SLEEP", "Sleep"),
+    LEAK("LEAK", "Leak");
+
+    companion object {
+        fun fromKey(key: String?): TimeImpactType? =
+            entries.find { it.key.equals(key?.trim(), ignoreCase = true) }
     }
 }
 
@@ -66,19 +79,31 @@ data class DailyTimeSummary(
     val selfStudyMinutes: Int,
     val skillsMinutes: Int,
     val roomMinutes: Int,
-    val timepassMinutes: Int
+    val timepassMinutes: Int,
+    val productiveOtherMinutes: Int = 0,
+    val essentialMinutes: Int = roomMinutes,
+    val sleepMinutes: Int = 0,
+    val nightSleepMinutes: Int = 0,
+    val tileBreakdown: List<Pair<String, Int>> = emptyList()
 ) {
-    val productiveMinutes: Int get() = collegeMinutes + selfStudyMinutes + skillsMinutes
-    val totalLoggedMinutes: Int get() = collegeMinutes + selfStudyMinutes + skillsMinutes + roomMinutes + timepassMinutes
+    val productiveMinutes: Int get() = collegeMinutes + selfStudyMinutes + skillsMinutes + productiveOtherMinutes
+    val effectiveEssentialMinutes: Int get() = if (essentialMinutes > 0) essentialMinutes else roomMinutes
+    val leakMinutes: Int get() = timepassMinutes
+    val totalLoggedMinutes: Int get() = productiveMinutes + effectiveEssentialMinutes + sleepMinutes + leakMinutes
+    val untrackedMinutes: Int get() = (1440 - totalLoggedMinutes).coerceAtLeast(0)
     val hasLoggedData: Boolean get() = totalLoggedMinutes > 0
+    val discretionaryTotalMinutes: Int get() = productiveMinutes + leakMinutes
+    val isRoutineOnly: Boolean get() = discretionaryTotalMinutes == 0 && (effectiveEssentialMinutes > 0 || sleepMinutes > 0)
 
     /**
-     * Returns null when TotalLogged == 0 so UI displays "No Data" / "--%" instead of false "100% Productive".
-     * When TotalLogged > 0: (College + Self-Study + Skills) / TotalLogged * 100.
+     * Discretionary Productive % Formula (v2.4.2):
+     * Productive / (Productive + Leak) * 100.
+     * Essential (Cooking, Commute, Market, Room) and Sleep NEVER penalize or artificially inflate efficiency.
+     * Returns null when Productive + Leak == 0 so UI displays "Routine Only" or "--%".
      */
     val productiveRatioPercent: Int?
-        get() = if (totalLoggedMinutes > 0) {
-            ((productiveMinutes * 100.0) / totalLoggedMinutes).toInt().coerceIn(0, 100)
+        get() = if (discretionaryTotalMinutes > 0) {
+            ((productiveMinutes * 100.0) / discretionaryTotalMinutes).toInt().coerceIn(0, 100)
         } else {
             null
         }
@@ -87,7 +112,13 @@ data class DailyTimeSummary(
 sealed interface TimelineBlockItem {
     val startMinute: Int
     val endMinute: Int
-    val durationMinutes: Int get() = (endMinute - startMinute).coerceAtLeast(0)
+    val isOvernight: Boolean get() = false
+    val durationMinutes: Int
+        get() = if (isOvernight && startMinute > endMinute) {
+            (1440 - startMinute) + endMinute
+        } else {
+            (endMinute - startMinute).coerceAtLeast(0)
+        }
 
     data class AutoCollegeBlock(
         val key: String,
@@ -103,12 +134,22 @@ sealed interface TimelineBlockItem {
     ) : TimelineBlockItem {
         override val startMinute: Int get() = block.startMinute
         override val endMinute: Int get() = block.endMinute
+        override val isOvernight: Boolean get() = block.isOvernight && block.startMinute > block.endMinute
+        override val durationMinutes: Int get() = FocusLogic.resolveDurationMinutes(block)
     }
 }
 
 sealed interface TimelineRow {
     data class BlockRow(val item: TimelineBlockItem) : TimelineRow
     data class GapRow(val startMinute: Int, val endMinute: Int) : TimelineRow {
+        val gapMinutes: Int get() = (endMinute - startMinute).coerceAtLeast(0)
+    }
+    data class CancelledClassGapRow(
+        val key: String,
+        val subjectName: String,
+        val startMinute: Int,
+        val endMinute: Int
+    ) : TimelineRow {
         val gapMinutes: Int get() = (endMinute - startMinute).coerceAtLeast(0)
     }
 }
@@ -449,8 +490,78 @@ object FocusLogic {
         return result.sortedBy { it.startMinute }
     }
 
+    fun defaultTimeCategories(): List<TimeCategoryEntity> = listOf(
+        TimeCategoryEntity(name = "Self-Study", impactType = TimeImpactType.PRODUCTIVE.key, colorHex = "#22C55E", isDefault = true, isHidden = false, sortOrder = 0),
+        TimeCategoryEntity(name = "Skills", impactType = TimeImpactType.PRODUCTIVE.key, colorHex = "#F59E0B", isDefault = true, isHidden = false, sortOrder = 1),
+        TimeCategoryEntity(name = "Workout", impactType = TimeImpactType.PRODUCTIVE.key, colorHex = "#14B8A6", isDefault = true, isHidden = false, sortOrder = 2),
+        TimeCategoryEntity(name = "Cooking", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#F97316", isDefault = true, isHidden = false, sortOrder = 3),
+        TimeCategoryEntity(name = "Meals / Lunch", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#EAB308", isDefault = true, isHidden = false, sortOrder = 4),
+        TimeCategoryEntity(name = "Commute", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#3B82F6", isDefault = true, isHidden = false, sortOrder = 5),
+        TimeCategoryEntity(name = "Room", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#64748B", isDefault = true, isHidden = false, sortOrder = 6),
+        TimeCategoryEntity(name = "Market / Outing", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#06B6D4", isDefault = true, isHidden = false, sortOrder = 7),
+        TimeCategoryEntity(name = "Friends / Family", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#EC4899", isDefault = true, isHidden = false, sortOrder = 8),
+        TimeCategoryEntity(name = "Night Sleep", impactType = TimeImpactType.SLEEP.key, colorHex = "#6366F1", isDefault = true, isHidden = false, sortOrder = 9),
+        TimeCategoryEntity(name = "Afternoon Nap", impactType = TimeImpactType.SLEEP.key, colorHex = "#8B5CF6", isDefault = true, isHidden = false, sortOrder = 10),
+        TimeCategoryEntity(name = "Timepass", impactType = TimeImpactType.LEAK.key, colorHex = "#EF4444", isDefault = true, isHidden = false, sortOrder = 11)
+    )
+
+    fun resolveCategoryName(block: TimeBlockEntity): String {
+        if (block.categoryName.isNotBlank()) return block.categoryName
+        return when (block.bucket.uppercase(Locale.ENGLISH)) {
+            TimeLogBucket.SELF_STUDY.key -> "Self-Study"
+            TimeLogBucket.SKILLS.key -> "Skills"
+            TimeLogBucket.ROOM.key -> "Room"
+            TimeLogBucket.TIMEPASS.key -> "Timepass"
+            else -> "Self-Study"
+        }
+    }
+
+    fun resolveImpactType(block: TimeBlockEntity): TimeImpactType {
+        TimeImpactType.fromKey(block.impactType)?.let { return it }
+        return when (block.bucket.uppercase(Locale.ENGLISH)) {
+            TimeLogBucket.SELF_STUDY.key, TimeLogBucket.SKILLS.key -> TimeImpactType.PRODUCTIVE
+            TimeLogBucket.ROOM.key -> TimeImpactType.ESSENTIAL
+            TimeLogBucket.TIMEPASS.key -> TimeImpactType.LEAK
+            else -> TimeImpactType.PRODUCTIVE
+        }
+    }
+
+    fun resolveDurationMinutes(block: TimeBlockEntity): Int {
+        if (block.durationMinutes > 0) return block.durationMinutes
+        return computeDurationMinutes(block.startMinute, block.endMinute, block.isOvernight)
+    }
+
+    fun computeDurationMinutes(startMinute: Int, endMinute: Int, isOvernight: Boolean): Int {
+        val s = startMinute.coerceIn(0, 1439)
+        val e = endMinute.coerceIn(0, 1440)
+        return when {
+            isOvernight && s > e -> (1440 - s) + e
+            isOvernight && s == e -> 0
+            e > s -> e - s
+            else -> 0
+        }
+    }
+
+    fun legacyBucketFor(categoryName: String, impactType: TimeImpactType): String {
+        val lower = categoryName.trim().lowercase(Locale.ENGLISH)
+        return when {
+            lower == "skills" || lower.contains("skill") -> TimeLogBucket.SKILLS.key
+            impactType == TimeImpactType.PRODUCTIVE -> TimeLogBucket.SELF_STUDY.key
+            impactType == TimeImpactType.ESSENTIAL || impactType == TimeImpactType.SLEEP -> TimeLogBucket.ROOM.key
+            impactType == TimeImpactType.LEAK -> TimeLogBucket.TIMEPASS.key
+            else -> TimeLogBucket.SELF_STUDY.key
+        }
+    }
+
+    fun defaultColorHexForImpact(impactType: TimeImpactType): String = when (impactType) {
+        TimeImpactType.PRODUCTIVE -> "#22C55E"
+        TimeImpactType.ESSENTIAL -> "#F97316"
+        TimeImpactType.SLEEP -> "#6366F1"
+        TimeImpactType.LEAK -> "#EF4444"
+    }
+
     /**
-     * Builds the DailyTimeSummary for [dateStr] directly from auto-linked Present lectures + TimeBlockEntity rows.
+     * Builds the 24-hour DailyTimeSummary for [dateStr] directly from auto-linked Present lectures + TimeBlockEntity rows.
      */
     fun buildDailyTimeSummaryFromBlocks(
         dateStr: String,
@@ -460,24 +571,170 @@ object FocusLogic {
         overrides: List<RescheduleOverrideEntity>,
         timeBlocks: List<TimeBlockEntity>
     ): DailyTimeSummary {
+        val collegeMins = calculateCollegeMinutesForDate(dateStr, logs, regularSlots, extraSlots, overrides)
         val dayBlocks = timeBlocks.filter { it.date == dateStr }
-        fun sumBucket(bucket: TimeLogBucket): Int =
-            dayBlocks.filter { it.bucket == bucket.key }
-                .sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
+
+        var selfStudyMins = 0
+        var skillsMins = 0
+        var productiveOtherMins = 0
+        var essentialMins = 0
+        var sleepMins = 0
+        var nightSleepMins = 0
+        var leakMins = 0
+
+        val tileMap = linkedMapOf<String, Int>()
+        if (collegeMins > 0) {
+            tileMap["College"] = collegeMins
+        }
+
+        for (blk in dayBlocks) {
+            val dur = resolveDurationMinutes(blk)
+            if (dur <= 0) continue
+            val catName = resolveCategoryName(blk)
+            val impact = resolveImpactType(blk)
+            tileMap[catName] = (tileMap[catName] ?: 0) + dur
+
+            when (impact) {
+                TimeImpactType.PRODUCTIVE -> {
+                    when {
+                        catName.equals("Self-Study", ignoreCase = true) ||
+                            (blk.categoryName.isBlank() && blk.bucket == TimeLogBucket.SELF_STUDY.key) ->
+                            selfStudyMins += dur
+                        catName.equals("Skills", ignoreCase = true) ||
+                            (blk.categoryName.isBlank() && blk.bucket == TimeLogBucket.SKILLS.key) ->
+                            skillsMins += dur
+                        else -> productiveOtherMins += dur
+                    }
+                }
+                TimeImpactType.ESSENTIAL -> essentialMins += dur
+                TimeImpactType.SLEEP -> {
+                    sleepMins += dur
+                    if (catName.equals("Night Sleep", ignoreCase = true) || blk.isOvernight) {
+                        nightSleepMins += dur
+                    }
+                }
+                TimeImpactType.LEAK -> leakMins += dur
+            }
+        }
+
+        val sortedBreakdown = tileMap.entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
 
         return DailyTimeSummary(
             date = dateStr,
-            collegeMinutes = calculateCollegeMinutesForDate(dateStr, logs, regularSlots, extraSlots, overrides),
-            selfStudyMinutes = sumBucket(TimeLogBucket.SELF_STUDY),
-            skillsMinutes = sumBucket(TimeLogBucket.SKILLS),
-            roomMinutes = sumBucket(TimeLogBucket.ROOM),
-            timepassMinutes = sumBucket(TimeLogBucket.TIMEPASS)
+            collegeMinutes = collegeMins,
+            selfStudyMinutes = selfStudyMins,
+            skillsMinutes = skillsMins,
+            roomMinutes = essentialMins,
+            timepassMinutes = leakMins,
+            productiveOtherMinutes = productiveOtherMins,
+            essentialMinutes = essentialMins,
+            sleepMinutes = sleepMins,
+            nightSleepMinutes = nightSleepMins,
+            tileBreakdown = sortedBreakdown
         )
     }
 
     /**
-     * Merges Auto College blocks and Manual TimeBlocks chronologically and inserts
-     * GapRow entries wherever two consecutive blocks have >= 30 minutes of untracked time.
+     * Resolves CANCELLED attendance periods on [dateStr] whose slot window is NOT yet >= 50% covered
+     * by manual TimeBlockEntity entries, so the user can 1-tap log what they did in that free slot.
+     */
+    fun buildUncoveredCancelledClassGapsForDate(
+        dateStr: String,
+        logs: List<AttendanceLogEntity>,
+        regularSlots: List<TimetableSlotEntity>,
+        extraSlots: List<ExtraSlotEntity>,
+        overrides: List<RescheduleOverrideEntity>,
+        subjects: List<SubjectEntity>,
+        timeBlocks: List<TimeBlockEntity>
+    ): List<TimelineRow.CancelledClassGapRow> {
+        val cancelledLogs = logs.filter {
+            it.date == dateStr && (
+                it.status.equals("cancelled_by_faculty", ignoreCase = true) ||
+                    it.status.equals("cancelled", ignoreCase = true)
+                )
+        }
+        if (cancelledLogs.isEmpty()) return emptyList()
+
+        val daytimeManualRanges = timeBlocks
+            .filter { it.date == dateStr && !(it.isOvernight && it.startMinute > it.endMinute) && it.endMinute > it.startMinute }
+            .map { it.startMinute to it.endMinute }
+
+        val gaps = mutableListOf<TimelineRow.CancelledClassGapRow>()
+        for (log in cancelledLogs) {
+            val slotId = log.slotId
+            val timePair: Pair<String, String>? = when {
+                slotId != null && slotId > 0L -> {
+                    val ov = overrides.find { it.slotId == slotId && it.date == dateStr }
+                    val slot = regularSlots.find { it.id == slotId }
+                    if (ov != null) ov.newStartTime to ov.newEndTime
+                    else if (slot != null) slot.startTime to slot.endTime
+                    else null
+                }
+                slotId != null && slotId < 0L -> {
+                    val extra = extraSlots.find { it.id == -slotId }
+                    extra?.let { it.startTime to it.endTime }
+                }
+                else -> null
+            }
+            val parsedRange = timePair?.let { (s, e) ->
+                val startT = parseFlexibleTime(s)
+                val endT = parseFlexibleTime(e)
+                if (startT != null && endT != null) {
+                    val sMin = startT.hour * 60 + startT.minute
+                    val eMin = endT.hour * 60 + endT.minute
+                    if (eMin > sMin && (eMin - sMin) in 15..600) sMin to eMin else null
+                } else null
+            } ?: continue
+
+            val slotLen = (parsedRange.second - parsedRange.first).coerceAtLeast(1)
+            val overlaps = daytimeManualRanges
+                .mapNotNull { (ms, me) ->
+                    val os = maxOf(parsedRange.first, ms)
+                    val oe = minOf(parsedRange.second, me)
+                    if (oe > os) os to oe else null
+                }
+                .sortedBy { it.first }
+
+            // Compute union coverage length inside [slotStart, slotEnd]
+            var covered = 0
+            var curS = -1
+            var curE = -1
+            for ((os, oe) in overlaps) {
+                if (curS == -1) {
+                    curS = os
+                    curE = oe
+                } else if (os <= curE) {
+                    curE = maxOf(curE, oe)
+                } else {
+                    covered += (curE - curS)
+                    curS = os
+                    curE = oe
+                }
+            }
+            if (curS != -1) covered += (curE - curS)
+
+            // Skip if manual blocks already cover >= 50% of this cancelled class window
+            if (covered * 2 >= slotLen) continue
+
+            val subjectLabel = subjects.find { it.id == log.subjectId }?.name ?: "College Lecture"
+            gaps.add(
+                TimelineRow.CancelledClassGapRow(
+                    key = "cancelled_${log.id}_${parsedRange.first}",
+                    subjectName = subjectLabel,
+                    startMinute = parsedRange.first,
+                    endMinute = parsedRange.second
+                )
+            )
+        }
+        return gaps.sortedBy { it.startMinute }
+    }
+
+    /**
+     * Merges Overnight Sleep blocks (pinned cleanly at the very top of the day), Auto College blocks,
+     * Manual daytime TimeBlocks, and uncovered Cancelled Class gap hooks chronologically,
+     * inserting GapRow entries wherever consecutive daytime items have >= 30 minutes of untracked time.
      */
     fun buildTimelineRows(
         dateStr: String,
@@ -488,6 +745,12 @@ object FocusLogic {
         subjects: List<SubjectEntity>,
         timeBlocks: List<TimeBlockEntity>
     ): List<TimelineRow> {
+        val dayBlocks = timeBlocks.filter { it.date == dateStr && resolveDurationMinutes(it) > 0 }
+        val overnightBlocks = dayBlocks
+            .filter { it.isOvernight && it.startMinute > it.endMinute }
+            .sortedBy { it.endMinute }
+            .map { TimelineBlockItem.ManualTimeBlock(it) }
+
         val collegeBlocks = buildAutoCollegeBlocksForDate(
             dateStr = dateStr,
             logs = logs,
@@ -496,26 +759,43 @@ object FocusLogic {
             overrides = overrides,
             subjects = subjects
         )
-        val manualBlocks = timeBlocks
-            .filter { it.date == dateStr && it.endMinute > it.startMinute }
+        val daytimeManualBlocks = dayBlocks
+            .filter { !(it.isOvernight && it.startMinute > it.endMinute) && it.endMinute > it.startMinute }
             .map { TimelineBlockItem.ManualTimeBlock(it) }
 
-        val merged = (collegeBlocks + manualBlocks).sortedWith(
-            compareBy<TimelineBlockItem> { it.startMinute }.thenBy { it.endMinute }
+        val cancelledGaps = buildUncoveredCancelledClassGapsForDate(
+            dateStr = dateStr,
+            logs = logs,
+            regularSlots = regularSlots,
+            extraSlots = extraSlots,
+            overrides = overrides,
+            subjects = subjects,
+            timeBlocks = timeBlocks
         )
 
-        if (merged.isEmpty()) return emptyList()
-
         val rows = mutableListOf<TimelineRow>()
-        var highWaterEnd = merged.first().endMinute
 
-        merged.forEachIndexed { index, item ->
-            if (index > 0 && item.startMinute - highWaterEnd >= 30) {
-                rows.add(TimelineRow.GapRow(startMinute = highWaterEnd, endMinute = item.startMinute))
+        // 1. Overnight sleep blocks sit cleanly at the top (Wake-to-Sleep 24h flow)
+        overnightBlocks.forEach { rows.add(TimelineRow.BlockRow(it)) }
+
+        // 2. Chronological daytime events (Blocks + Cancelled Class Gap Hooks)
+        data class DaytimeEntry(val start: Int, val end: Int, val row: TimelineRow)
+        val daytimeEntries = mutableListOf<DaytimeEntry>()
+        collegeBlocks.forEach { daytimeEntries.add(DaytimeEntry(it.startMinute, it.endMinute, TimelineRow.BlockRow(it))) }
+        daytimeManualBlocks.forEach { daytimeEntries.add(DaytimeEntry(it.startMinute, it.endMinute, TimelineRow.BlockRow(it))) }
+        cancelledGaps.forEach { daytimeEntries.add(DaytimeEntry(it.startMinute, it.endMinute, it)) }
+
+        val sortedDaytime = daytimeEntries.sortedWith(compareBy<DaytimeEntry> { it.start }.thenBy { it.end })
+        if (sortedDaytime.isEmpty()) return rows
+
+        var highWaterEnd = sortedDaytime.first().end
+        sortedDaytime.forEachIndexed { index, entry ->
+            if (index > 0 && entry.start - highWaterEnd >= 30) {
+                rows.add(TimelineRow.GapRow(startMinute = highWaterEnd, endMinute = entry.start))
             }
-            rows.add(TimelineRow.BlockRow(item))
-            if (item.endMinute > highWaterEnd) {
-                highWaterEnd = item.endMinute
+            rows.add(entry.row)
+            if (entry.end > highWaterEnd) {
+                highWaterEnd = entry.end
             }
         }
         return rows
@@ -546,6 +826,56 @@ object FocusLogic {
         TimeLogBucket.SKILLS -> listOf("Coding", "CAD Practice", "Project Work", "Assignment")
         TimeLogBucket.ROOM -> listOf("Meal / Rest", "Commute", "Laundry / Room", "Nap")
         TimeLogBucket.TIMEPASS -> listOf("Reels / Phone", "YouTube", "Idle Chat", "Gaming")
+    }
+
+    fun defaultSuggestionsForCategory(categoryName: String, impactType: TimeImpactType): List<String> {
+        val lower = categoryName.trim().lowercase(Locale.ENGLISH)
+        return when {
+            lower.contains("self-study") || lower.contains("study") -> listOf("Revision", "Numericals", "Exam Prep", "Notes", "PYQ Practice")
+            lower.contains("skill") -> listOf("Coding", "CAD Practice", "Project Work", "Assignment", "Reading")
+            lower.contains("workout") || lower.contains("gym") -> listOf("Gym", "Home Workout", "Running", "Stretch", "Walk")
+            lower.contains("cook") -> listOf("Breakfast", "Lunch", "Dinner", "Tea / Chai", "Prep")
+            lower.contains("meal") || lower.contains("lunch") -> listOf("Breakfast", "Lunch", "Dinner", "Snacks", "Mess / Canteen")
+            lower.contains("commute") || lower.contains("travel") -> listOf("To College", "Back to Room", "Auto / Bus", "Walk", "Station")
+            lower.contains("market") || lower.contains("outing") -> listOf("Groceries", "Market", "Walk", "Stationery", "Errands")
+            lower.contains("friend") || lower.contains("family") -> listOf("Friends Chat", "Family Call", "Hangout", "Dinner Out", "Tea Break")
+            lower.contains("room") -> listOf("Room Clean", "Laundry", "Organizing", "Bath / Ready", "Rest")
+            lower.contains("night sleep") -> listOf("Night Sleep", "Deep Sleep", "Early Sleep", "Late Sleep")
+            lower.contains("nap") || impactType == TimeImpactType.SLEEP -> listOf("Afternoon Nap", "Power Nap", "Short Rest")
+            impactType == TimeImpactType.LEAK -> listOf("Reels / Phone", "YouTube", "Idle Chat", "Gaming", "Scrolling")
+            impactType == TimeImpactType.PRODUCTIVE -> listOf("Focused Session", "Practice", "Deep Work", "Review")
+            else -> listOf("Routine", "Daily Chore", "Break", "Errand")
+        }
+    }
+
+    /**
+     * Combines up to 5 recent user-typed titles for [categoryName] with sensible category defaults.
+     */
+    fun autoLearningChipsForCategory(
+        categoryName: String,
+        impactType: TimeImpactType,
+        allTimeBlocks: List<TimeBlockEntity>,
+        limit: Int = 5
+    ): List<String> {
+        val recent = allTimeBlocks
+            .asSequence()
+            .filter { resolveCategoryName(it).equals(categoryName, ignoreCase = true) }
+            .sortedByDescending { it.createdAt }
+            .map { it.title.trim() }
+            .filter { it.isNotBlank() && !it.equals(categoryName, ignoreCase = true) }
+            .distinctBy { it.lowercase(Locale.ENGLISH) }
+            .take(limit)
+            .toList()
+
+        val defaults = defaultSuggestionsForCategory(categoryName, impactType)
+        val combined = linkedMapOf<String, String>()
+        recent.forEach { combined[it.lowercase(Locale.ENGLISH)] = it }
+        defaults.forEach {
+            if (combined.size < limit) {
+                combined.putIfAbsent(it.lowercase(Locale.ENGLISH), it)
+            }
+        }
+        return combined.values.take(limit)
     }
 
     fun buildDailyTimeSummary(
@@ -591,14 +921,16 @@ object FocusLogic {
         dailyStudyGoalMinutes: Int = 180
     ): String {
         val goalMins = dailyStudyGoalMinutes.coerceIn(60, 480)
-        val leakMins = summary.timepassMinutes
+        val leakMins = summary.leakMinutes
         val studyMins = summary.selfStudyMinutes
         val focusedStudyMins = summary.selfStudyMinutes + summary.skillsMinutes
         val goalLabel = formatHoursDecimal(goalMins)
 
         return when {
             summary.totalLoggedMinutes == 0 ->
-                "Log your first time block to audit today's productive balance."
+                "Log your sleep, routines, or study blocks to audit your 24 hours."
+            summary.isRoutineOnly ->
+                "${formatHoursDecimal(summary.effectiveEssentialMinutes + summary.sleepMinutes)} routine & sleep logged — add a focused block toward your $goalLabel goal."
             leakMins > focusedStudyMins && leakMins >= 45 ->
                 "Leak time exceeded Study & Skills today — lock in a 30m revision block."
             focusedStudyMins >= goalMins ->
@@ -746,17 +1078,22 @@ object FocusLogic {
         timeBlocks: List<TimeBlockEntity>,
         habits: List<HabitEntity>,
         habitLogs: List<HabitLogEntity>,
-        dailyStudyGoalMinutes: Int = 180
+        dailyStudyGoalMinutes: Int = 180,
+        historyDays: Int = 7
     ): SevenDayInsights {
+        val spanDays = historyDays.coerceIn(7, 90)
         val activeHabits = habits.filter { !it.isArchived }
-        val dateRange = (6 downTo 0).map { endDate.minusDays(it.toLong()) }
-        val dateStrSet = dateRange.map { it.format(ISO_DATE) }.toSet()
+        val dateRange = ((spanDays - 1) downTo 0).map { endDate.minusDays(it.toLong()) }
+        val last7Dates = dateRange.takeLast(7)
+        val last7DateStrSet = last7Dates.map { it.format(ISO_DATE) }.toSet()
 
         val barPoints = mutableListOf<SevenDayBarPoint>()
-        var totalStudyAndSkills = 0
-        var totalLeak = 0
-        var totalScheduledHabits = 0
-        var totalDoneScheduledHabits = 0
+        var totalStudyAndSkills7d = 0
+        var totalLeak7d = 0
+        var totalNightSleep7d = 0
+        var sleepLoggedDays7d = 0
+        var totalScheduledHabits7d = 0
+        var totalDoneScheduledHabits7d = 0
 
         for (d in dateRange) {
             val dStr = d.format(ISO_DATE)
@@ -768,16 +1105,24 @@ object FocusLogic {
                 overrides = overrides,
                 timeBlocks = timeBlocks
             )
-            totalStudyAndSkills += (summary.selfStudyMinutes + summary.skillsMinutes)
-            totalLeak += summary.timepassMinutes
 
-            // Habit completion rate tally across the 7-day window
-            val doneIds = habitLogs.filter { it.date == dStr }.map { it.habitId }.toSet()
-            for (h in activeHabits) {
-                val anchor = parseAnchorDate(h.anchorDate, endDate)
-                if (!d.isBefore(anchor) && isHabitScheduledOn(h, d)) {
-                    totalScheduledHabits++
-                    if (h.id in doneIds) totalDoneScheduledHabits++
+            if (dStr in last7DateStrSet) {
+                totalStudyAndSkills7d += (summary.selfStudyMinutes + summary.skillsMinutes)
+                totalLeak7d += summary.leakMinutes
+                val sleepForAvg = if (summary.nightSleepMinutes > 0) summary.nightSleepMinutes else summary.sleepMinutes
+                if (sleepForAvg > 0) {
+                    totalNightSleep7d += sleepForAvg
+                    sleepLoggedDays7d++
+                }
+
+                // Habit completion rate tally across the 7-day window
+                val doneIds = habitLogs.filter { it.date == dStr }.map { it.habitId }.toSet()
+                for (h in activeHabits) {
+                    val anchor = parseAnchorDate(h.anchorDate, endDate)
+                    if (!d.isBefore(anchor) && isHabitScheduledOn(h, d)) {
+                        totalScheduledHabits7d++
+                        if (h.id in doneIds) totalDoneScheduledHabits7d++
+                    }
                 }
             }
 
@@ -788,13 +1133,16 @@ object FocusLogic {
                         .replaceFirstChar { it.titlecase(Locale.ENGLISH) }.take(2),
                     productiveMinutes = summary.productiveMinutes,
                     studyAndSkillsMinutes = summary.selfStudyMinutes + summary.skillsMinutes,
-                    leakMinutes = summary.timepassMinutes,
+                    essentialMinutes = summary.effectiveEssentialMinutes,
+                    sleepMinutes = summary.sleepMinutes,
+                    nightSleepMinutes = summary.nightSleepMinutes,
+                    leakMinutes = summary.leakMinutes,
                     totalLoggedMinutes = summary.totalLoggedMinutes
                 )
             )
         }
 
-        // Peak Focus Window from TimeBlockEntity.startMinute over last 7 days for SELF_STUDY + SKILLS
+        // Peak Focus Window from productive TimeBlockEntity.startMinute over last 7 days
         val windowTotals = mutableMapOf(
             PeakFocusWindow.MORNING to 0,
             PeakFocusWindow.AFTERNOON to 0,
@@ -803,12 +1151,12 @@ object FocusLogic {
         )
         timeBlocks
             .filter {
-                it.date in dateStrSet &&
-                    (it.bucket == TimeLogBucket.SELF_STUDY.key || it.bucket == TimeLogBucket.SKILLS.key) &&
-                    it.endMinute > it.startMinute
+                it.date in last7DateStrSet &&
+                    resolveImpactType(it) == TimeImpactType.PRODUCTIVE &&
+                    resolveDurationMinutes(it) > 0
             }
             .forEach { blk ->
-                val dur = (blk.endMinute - blk.startMinute).coerceAtLeast(0)
+                val dur = resolveDurationMinutes(blk)
                 val startHour = (blk.startMinute / 60).coerceIn(0, 23)
                 val window = when (startHour) {
                     in 5..11 -> PeakFocusWindow.MORNING
@@ -822,17 +1170,20 @@ object FocusLogic {
         val peakEntry = windowTotals.maxByOrNull { it.value }
         val peakWindow = if (peakEntry != null && peakEntry.value > 0) peakEntry.key else null
 
-        val habitRate = if (totalScheduledHabits > 0) {
-            ((totalDoneScheduledHabits * 100.0) / totalScheduledHabits).toInt().coerceIn(0, 100)
+        val habitRate = if (totalScheduledHabits7d > 0) {
+            ((totalDoneScheduledHabits7d * 100.0) / totalScheduledHabits7d).toInt().coerceIn(0, 100)
         } else null
+
+        val avgSleepMins = if (sleepLoggedDays7d > 0) totalNightSleep7d / sleepLoggedDays7d else null
 
         return SevenDayInsights(
             days = barPoints,
             peakWindow = peakWindow,
-            avgStudyMinutesPerDay = totalStudyAndSkills / 7,
+            avgStudyMinutesPerDay = totalStudyAndSkills7d / 7,
+            avgSleepMinutesPerDay = avgSleepMins,
             habitCompletionRatePercent = habitRate,
-            totalLeakMinutes = totalLeak,
-            weeklyStudyTotalMinutes = totalStudyAndSkills,
+            totalLeakMinutes = totalLeak7d,
+            weeklyStudyTotalMinutes = totalStudyAndSkills7d,
             dailyGoalMinutes = dailyStudyGoalMinutes.coerceIn(60, 480)
         )
     }
@@ -904,7 +1255,10 @@ data class SevenDayBarPoint(
     val productiveMinutes: Int,
     val studyAndSkillsMinutes: Int,
     val leakMinutes: Int,
-    val totalLoggedMinutes: Int
+    val totalLoggedMinutes: Int,
+    val essentialMinutes: Int = 0,
+    val sleepMinutes: Int = 0,
+    val nightSleepMinutes: Int = 0
 )
 
 data class SevenDayInsights(
@@ -914,5 +1268,6 @@ data class SevenDayInsights(
     val habitCompletionRatePercent: Int?,
     val totalLeakMinutes: Int,
     val weeklyStudyTotalMinutes: Int,
-    val dailyGoalMinutes: Int
+    val dailyGoalMinutes: Int,
+    val avgSleepMinutesPerDay: Int? = null
 )

@@ -5,6 +5,8 @@ import com.example.data.local.entity.HabitEntity
 import com.example.data.local.entity.TimeBlockEntity
 import com.example.data.local.entity.TodoTaskEntity
 import com.example.data.repository.CampusRepository
+import com.example.domain.FocusLogic
+import com.example.domain.TimeImpactType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -182,12 +184,17 @@ class JarvisAgentRepository(
         val semId = activeSem?.id ?: 1L
         val subjects = repository.allSubjects.first().filter { it.semesterId == semId }
         val memories = repository.getAllJarvisMemoriesDirect()
+        val timeCategories = repository.getAllTimeCategoriesDirect()
+            .filter { !it.isHidden }
+            .ifEmpty { FocusLogic.defaultTimeCategories() }
 
         val subjectsHeader = if (subjects.isEmpty()) {
             "None configured"
         } else {
             subjects.joinToString("; ") { "${it.code}: ${it.name}" }
         }
+
+        val timeCategoriesHeader = timeCategories.joinToString("; ") { "${it.name} [${it.impactType}]" }
 
         val memoriesHeader = if (memories.isEmpty()) {
             "None saved yet"
@@ -210,6 +217,7 @@ LIVE CONTEXT (IST / Asia/Kolkata):
 - Time: $timeStr
 - Active Semester: ${activeSem?.name ?: "Default"} (${activeSem?.startDate ?: "?"} to ${activeSem?.endDate ?: "?"})
 - Subjects: $subjectsHeader
+- Active Time Categories: $timeCategoriesHeader
 - Saved User Memories:
 $memoriesHeader
 
@@ -231,14 +239,14 @@ CRITICAL BEHAVIOR RULES:
      * `get_today_schedule`: params `{"date":"$todayStr"}` (optional date YYYY-MM-DD)
      * `get_attendance_summary`: params `{}` (returns all subject percentages, safe bunk margins, and classes needed for 75%)
      * `get_habits_and_todos`: params `{"date":"$todayStr"}`
-     * `get_time_audit`: params `{"days":7}` (1 for today, 7 for weekly audit)
+     * `get_time_audit`: params `{"days":7}` (1 for today, 7 for weekly audit; returns 24h breakdown of productive, essential, sleep, leak, untracked minutes, discretionary productive %, and per-category breakdown)
      * `get_upcoming_exams`: params `{}`
    - Supported WRITE actions:
      * `mark_today_attendance`: params `{"scope":"single"|"all","subjectQuery":"code or name if single","status":"attended"|"bunked"|"cancelled_by_faculty"|"college_off","date":"$todayStr"}`
      * `add_todo`: params `{"title":"...","date":"$todayStr","time":"18:30 (optional HH:mm)","subjectCode":"optional","category":"STUDY|COLLEGE|ROOM|HEALTH|GENERAL"}`
      * `add_habit`: params `{"title":"...","daysOfWeek":"1,2,3,4,5,6,7","isAlternateDay":false,"category":"STUDY|COLLEGE|ROOM|HEALTH|GENERAL"}`
      * `toggle_habit_today`: params `{"habitQuery":"habit title","completed":true}`
-     * `log_time_block`: params `{"date":"$todayStr","startMinute":840,"endMinute":900,"durationMinutes":60,"title":"Self Study","bucket":"SELF_STUDY|SKILLS|ROOM|TIMEPASS"}` (if user says "log 1h study", omit startMinute/endMinute and pass durationMinutes so the app ends at current IST time)
+     * `log_time_block`: params `{"date":"$todayStr","startMinute":1380,"endMinute":420,"durationMinutes":60,"title":"short activity description","categoryName":"Self-Study|Skills|Workout|Cooking|Meals / Lunch|Commute|Room|Market / Outing|Friends / Family|Night Sleep|Afternoon Nap|Timepass|<custom>","impactType":"PRODUCTIVE|ESSENTIAL|SLEEP|LEAK","isOvernight":false,"note":"optional 1-line note"}` (match an Active Time Category when applicable; for overnight sleep crossing midnight set `isOvernight`:true with `startMinute > endMinute` anchored to wake-up `date`; if user omits exact clock times, omit startMinute/endMinute and pass durationMinutes so the app ends at current IST time)
      * `save_memory`: params `{"category":"PREFERENCE|GOAL|ROUTINE|ACADEMIC","content":"short clear fact"}` (use when user asks you to remember a preference, goal, routine, or academic detail)
      * `delete_memory`: params `{"id":0,"keyword":"..."}` (triggers user confirmation before deleting)
 """.trimIndent()
@@ -395,33 +403,90 @@ CRITICAL BEHAVIOR RULES:
             }
 
             "get_time_audit" -> {
-                val days = params.optInt("days", 7).coerceIn(1, 30)
+                val days = params.optInt("days", 7).coerceIn(1, 60)
                 val startDate = today.minusDays((days - 1).toLong())
-                val blocks = repository.allTimeBlocks.first().filter {
+                val allBlocks = repository.allTimeBlocks.first()
+                val rangeBlocks = allBlocks.filter {
                     val d = parseDateSafe(it.date, today)
                     !d.isBefore(startDate) && !d.isAfter(today)
                 }
-                val byBucket = mutableMapOf<String, Int>()
-                blocks.forEach { b ->
-                    val mins = (b.endMinute - b.startMinute).coerceAtLeast(0)
-                    byBucket[b.bucket] = (byBucket[b.bucket] ?: 0) + mins
+                val semLogs = repository.allLogs.first().filter { it.semesterId == semId }
+                val semSlots = repository.allSlots.first().filter { it.semesterId == semId }
+                val semExtras = repository.allExtraSlots.first().filter { it.semesterId == semId }
+                val semOverrides = repository.allOverrides.first().filter { it.semesterId == semId }
+
+                var totalCollegeMins = 0
+                var totalSelfStudyMins = 0
+                var totalSkillsMins = 0
+                var totalProductiveMins = 0
+                var totalEssentialMins = 0
+                var totalSleepMins = 0
+                var totalNightSleepMins = 0
+                var totalLeakMins = 0
+                val byCategoryMap = linkedMapOf<String, Int>()
+
+                for (offset in 0 until days) {
+                    val dStr = startDate.plusDays(offset.toLong()).toString()
+                    val daySummary = FocusLogic.buildDailyTimeSummaryFromBlocks(
+                        dateStr = dStr,
+                        logs = semLogs,
+                        regularSlots = semSlots,
+                        extraSlots = semExtras,
+                        overrides = semOverrides,
+                        timeBlocks = rangeBlocks
+                    )
+                    totalCollegeMins += daySummary.collegeMinutes
+                    totalSelfStudyMins += daySummary.selfStudyMinutes
+                    totalSkillsMins += daySummary.skillsMinutes
+                    totalProductiveMins += daySummary.productiveMinutes
+                    totalEssentialMins += daySummary.effectiveEssentialMinutes
+                    totalSleepMins += daySummary.sleepMinutes
+                    totalNightSleepMins += daySummary.nightSleepMinutes
+                    totalLeakMins += daySummary.leakMinutes
+                    daySummary.tileBreakdown.forEach { (catName, mins) ->
+                        byCategoryMap[catName] = (byCategoryMap[catName] ?: 0) + mins
+                    }
                 }
-                val totalLoggedMins = byBucket.values.sum()
-                val productiveMins = (byBucket["SELF_STUDY"] ?: 0) + (byBucket["SKILLS"] ?: 0)
-                val leakMins = byBucket["TIMEPASS"] ?: 0
-                val productivePct = if (totalLoggedMins > 0) (productiveMins * 100 / totalLoggedMins) else 0
+
+                val totalLoggedMins = totalProductiveMins + totalEssentialMins + totalSleepMins + totalLeakMins
+                val totalUntrackedMins = (days * 1440 - totalLoggedMins).coerceAtLeast(0)
+                val discretionaryTotal = totalProductiveMins + totalLeakMins
+                val productivePct = if (discretionaryTotal > 0) {
+                    ((totalProductiveMins * 100.0) / discretionaryTotal).toInt().coerceIn(0, 100)
+                } else {
+                    null
+                }
+                val isRoutineOnly = discretionaryTotal == 0 && (totalEssentialMins > 0 || totalSleepMins > 0)
+
+                val byCategoryObj = JSONObject()
+                byCategoryMap.entries
+                    .sortedByDescending { it.value }
+                    .forEach { (catName, mins) -> byCategoryObj.put(catName, mins) }
 
                 JSONObject().apply {
                     put("rangeDays", days)
                     put("startDate", startDate.toString())
                     put("endDate", today.toString())
                     put("totalLoggedMinutes", totalLoggedMins)
-                    put("selfStudyMinutes", byBucket["SELF_STUDY"] ?: 0)
-                    put("skillsMinutes", byBucket["SKILLS"] ?: 0)
-                    put("roomMinutes", byBucket["ROOM"] ?: 0)
-                    put("timepassMinutes", leakMins)
-                    put("productivePercent", productivePct)
-                    put("blocksLogged", blocks.size)
+                    put("untrackedMinutes", totalUntrackedMins)
+                    put("collegeMinutes", totalCollegeMins)
+                    put("productiveMinutes", totalProductiveMins)
+                    put("essentialMinutes", totalEssentialMins)
+                    put("sleepMinutes", totalSleepMins)
+                    put("nightSleepMinutes", totalNightSleepMins)
+                    put("leakMinutes", totalLeakMins)
+                    put("selfStudyMinutes", totalSelfStudyMins)
+                    put("skillsMinutes", totalSkillsMins)
+                    put("roomMinutes", totalEssentialMins)
+                    put("timepassMinutes", totalLeakMins)
+                    if (productivePct != null) {
+                        put("productivePercent", productivePct)
+                    } else {
+                        put("productivePercent", JSONObject.NULL)
+                    }
+                    put("isRoutineOnly", isRoutineOnly)
+                    put("byCategory", byCategoryObj)
+                    put("blocksLogged", rangeBlocks.size)
                 }.toString()
             }
 
@@ -693,44 +758,135 @@ CRITICAL BEHAVIOR RULES:
         val nowIst = ZonedDateTime.now(istZone)
         val todayStr = nowIst.toLocalDate().toString()
         val dateStr = params.optString("date", "").ifBlank { todayStr }
-        val title = params.optString("title", "Focus Session").trim().ifBlank { "Focus Session" }
-        val bucket = params.optString("bucket", "SELF_STUDY").uppercase().let {
-            if (it in listOf("SELF_STUDY", "SKILLS", "ROOM", "TIMEPASS")) it else "SELF_STUDY"
+        val note = params.optString("note", "").trim()
+
+        val rawCategoryName = params.optString("categoryName", "").trim()
+        val rawImpactType = params.optString("impactType", "").trim()
+        val rawBucket = params.optString("bucket", "").trim().uppercase()
+
+        val existingCategories = repository.getAllTimeCategoriesDirect()
+        val fallbackCategoryName = when {
+            rawCategoryName.isNotBlank() -> rawCategoryName
+            rawBucket == "SKILLS" -> "Skills"
+            rawBucket == "ROOM" -> "Room"
+            rawBucket == "TIMEPASS" -> "Timepass"
+            rawImpactType.equals(TimeImpactType.SLEEP.key, ignoreCase = true) -> "Night Sleep"
+            rawImpactType.equals(TimeImpactType.ESSENTIAL.key, ignoreCase = true) -> "Room"
+            rawImpactType.equals(TimeImpactType.LEAK.key, ignoreCase = true) -> "Timepass"
+            else -> "Self-Study"
         }
 
+        val matchedCategory = existingCategories.firstOrNull {
+            it.name.equals(fallbackCategoryName, ignoreCase = true)
+        }
+
+        val inferredImpactType = TimeImpactType.fromKey(rawImpactType)
+            ?: matchedCategory?.let { TimeImpactType.fromKey(it.impactType) }
+            ?: run {
+                val lower = fallbackCategoryName.lowercase()
+                when {
+                    rawBucket == "TIMEPASS" || lower.contains("timepass") || lower.contains("reel") || lower.contains("scroll") ->
+                        TimeImpactType.LEAK
+                    lower.contains("sleep") || lower.contains("nap") ->
+                        TimeImpactType.SLEEP
+                    rawBucket == "ROOM" || lower.contains("cook") || lower.contains("meal") || lower.contains("lunch") ||
+                        lower.contains("dinner") || lower.contains("breakfast") || lower.contains("commute") ||
+                        lower.contains("market") || lower.contains("room") || lower.contains("friend") || lower.contains("family") ->
+                        TimeImpactType.ESSENTIAL
+                    else -> TimeImpactType.PRODUCTIVE
+                }
+            }
+
+        val finalCategoryName = if (matchedCategory != null) {
+            matchedCategory.name
+        } else {
+            if (rawCategoryName.isNotBlank()) {
+                repository.addTimeCategory(
+                    name = fallbackCategoryName,
+                    impactType = inferredImpactType.key,
+                    colorHex = FocusLogic.defaultColorHexForImpact(inferredImpactType)
+                )
+            }
+            fallbackCategoryName
+        }
+
+        val finalTitle = params.optString("title", "").trim().ifBlank { finalCategoryName }
+        val requestedOvernight = params.optBoolean("isOvernight", false)
+
         val nowMin = (nowIst.hour * 60 + nowIst.minute).coerceIn(15, 1440)
-        val duration = params.optInt("durationMinutes", 60).coerceIn(10, 720)
-        val hasExplicitRange = params.has("startMinute") && params.has("endMinute") &&
-            params.optInt("endMinute", -1) > params.optInt("startMinute", -1)
+        val hasExplicitStartEnd = params.has("startMinute") && params.has("endMinute") &&
+            params.optInt("startMinute", -1) in 0..1439 &&
+            params.optInt("endMinute", -1) in 0..1440 &&
+            params.optInt("startMinute", -1) != params.optInt("endMinute", -1)
 
         val startMin: Int
         val endMin: Int
-        if (hasExplicitRange) {
-            startMin = params.optInt("startMinute").coerceIn(0, 1435)
-            endMin = params.optInt("endMinute").coerceIn(startMin + 5, 1440)
+        val finalOvernight: Boolean
+        if (hasExplicitStartEnd) {
+            val s = params.optInt("startMinute").coerceIn(0, 1439)
+            val e = params.optInt("endMinute").coerceIn(0, 1440)
+            if (s > e) {
+                startMin = s
+                endMin = e
+                finalOvernight = true
+            } else {
+                startMin = s
+                endMin = e
+                finalOvernight = false
+            }
         } else {
-            endMin = nowMin
-            startMin = (endMin - duration).coerceAtLeast(0)
+            val defaultDur = if (inferredImpactType == TimeImpactType.SLEEP) 420 else 60
+            val duration = params.optInt("durationMinutes", defaultDur).coerceIn(5, 960)
+            val isSleepOvernightCandidate = requestedOvernight ||
+                (inferredImpactType == TimeImpactType.SLEEP && finalCategoryName.equals("Night Sleep", ignoreCase = true))
+            if (isSleepOvernightCandidate) {
+                endMin = if (nowMin in 240..720) nowMin else 420
+                val rawStart = endMin - duration
+                if (rawStart < 0) {
+                    startMin = (1440 + rawStart).coerceIn(0, 1439)
+                    finalOvernight = true
+                } else {
+                    startMin = rawStart
+                    finalOvernight = false
+                }
+            } else {
+                endMin = nowMin
+                val rawStart = endMin - duration
+                if (rawStart < 0) {
+                    startMin = 0
+                } else {
+                    startMin = rawStart
+                }
+                finalOvernight = false
+            }
         }
+
+        val minsLogged = FocusLogic.computeDurationMinutes(startMin, endMin, finalOvernight).coerceAtLeast(1)
+        val legacyBucket = FocusLogic.legacyBucketFor(finalCategoryName, inferredImpactType)
 
         repository.addTimeBlock(
             TimeBlockEntity(
                 date = dateStr,
                 startMinute = startMin,
                 endMinute = endMin,
-                title = title,
-                bucket = bucket
+                title = finalTitle,
+                bucket = legacyBucket,
+                categoryName = finalCategoryName,
+                impactType = inferredImpactType.key,
+                isOvernight = finalOvernight,
+                durationMinutes = minsLogged,
+                note = note
             )
         )
-        val minsLogged = (endMin - startMin).coerceAtLeast(1)
         val durLabel = if (minsLogged >= 60) {
             val h = minsLogged / 60
             val m = minsLogged % 60
             if (m == 0) "${h}h" else "${h}h ${m}m"
         } else "${minsLogged}m"
-        val chip = "Logged $durLabel • $title (${bucket.replace("_", " ")})"
+        val overnightTag = if (finalOvernight) " • Overnight" else ""
+        val chip = "Logged $durLabel • $finalTitle ($finalCategoryName$overnightTag)"
         return JarvisTurnResponse(
-            assistantText = assistantNote.ifBlank { "Logged $durLabel of $title to your timeline." },
+            assistantText = assistantNote.ifBlank { "Logged $durLabel of $finalTitle under $finalCategoryName." },
             providerBadge = providerBadge,
             confirmationChip = chip
         )
@@ -856,7 +1012,17 @@ CRITICAL BEHAVIOR RULES:
                     if (classes == null || classes.length() == 0) "No classes scheduled for ${obj.optString("date")}."
                     else "${classes.length()} class(es) scheduled on ${obj.optString("date")}."
                 }
-                "get_time_audit" -> "Logged ${obj.optInt("totalLoggedMinutes")}m over the last ${obj.optInt("rangeDays")} day(s) (${obj.optInt("productivePercent")}% productive)."
+                "get_time_audit" -> {
+                    val logged = obj.optInt("totalLoggedMinutes")
+                    val days = obj.optInt("rangeDays", 1)
+                    val isRoutineOnly = obj.optBoolean("isRoutineOnly", false)
+                    val pctLabel = when {
+                        !obj.isNull("productivePercent") -> "${obj.optInt("productivePercent")}% productive"
+                        isRoutineOnly -> "Routine Only"
+                        else -> "No discretionary blocks yet"
+                    }
+                    "Logged ${logged}m over the last $days day(s) ($pctLabel; Sleep ${obj.optInt("sleepMinutes")}m, Essential ${obj.optInt("essentialMinutes")}m)."
+                }
                 else -> "Fetched latest data from Caliper."
             }
         } catch (_: Exception) {

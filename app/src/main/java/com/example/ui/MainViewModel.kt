@@ -330,6 +330,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val timeBlocks: StateFlow<List<TimeBlockEntity>> = repository.allTimeBlocks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val timeCategories: StateFlow<List<TimeCategoryEntity>> = repository.allTimeCategories
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.domain.FocusLogic.defaultTimeCategories())
+
     val selectedDateTimeSummary: StateFlow<com.example.domain.DailyTimeSummary> = combine(
         combine(selectedDate, logs, slots) { d, l, s -> Triple(d, l, s) },
         combine(extraSlots, rescheduleOverrides, timeBlocks) { e, o, tb -> Triple(e, o, tb) }
@@ -1934,15 +1937,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startMinute: Int,
         endMinute: Int,
         title: String,
-        bucket: String,
-        existingId: Long = 0L
+        bucket: String = "SELF_STUDY",
+        existingId: Long = 0L,
+        categoryName: String = "",
+        impactType: String = "",
+        isOvernight: Boolean = false,
+        note: String = ""
     ) {
         val cleanStart = startMinute.coerceIn(0, 1439)
-        val cleanEnd = endMinute.coerceIn(1, 1440)
-        if (cleanEnd <= cleanStart) return
-        val cleanTitle = title.trim().ifBlank {
-            com.example.domain.TimeLogBucket.entries.find { it.key == bucket }?.label ?: "Focus Block"
+        val cleanEnd = endMinute.coerceIn(0, 1440)
+        val effectiveOvernight = isOvernight && cleanStart > cleanEnd
+        val computedDur = com.example.domain.FocusLogic.computeDurationMinutes(cleanStart, cleanEnd, effectiveOvernight)
+        if (computedDur <= 0) return
+
+        val resolvedImpact = com.example.domain.TimeImpactType.fromKey(impactType)
+            ?: when (bucket.uppercase()) {
+                "SELF_STUDY", "SKILLS" -> com.example.domain.TimeImpactType.PRODUCTIVE
+                "ROOM" -> com.example.domain.TimeImpactType.ESSENTIAL
+                "TIMEPASS" -> com.example.domain.TimeImpactType.LEAK
+                else -> com.example.domain.TimeImpactType.PRODUCTIVE
+            }
+        val resolvedCategory = categoryName.trim().ifBlank {
+            when (bucket.uppercase()) {
+                "SELF_STUDY" -> "Self-Study"
+                "SKILLS" -> "Skills"
+                "ROOM" -> "Room"
+                "TIMEPASS" -> "Timepass"
+                else -> "Self-Study"
+            }
         }
+        val legacyBucket = com.example.domain.FocusLogic.legacyBucketFor(resolvedCategory, resolvedImpact)
+        val cleanTitle = title.trim().ifBlank { resolvedCategory }
+        val cleanNote = note.trim()
+
         viewModelScope.launch {
             val existing = if (existingId != 0L) timeBlocks.value.find { it.id == existingId } else null
             val entity = TimeBlockEntity(
@@ -1951,8 +1978,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 startMinute = cleanStart,
                 endMinute = cleanEnd,
                 title = cleanTitle,
-                bucket = bucket,
-                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+                bucket = legacyBucket,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                categoryName = resolvedCategory,
+                impactType = resolvedImpact.key,
+                isOvernight = effectiveOvernight,
+                durationMinutes = computedDur,
+                note = cleanNote
             )
             if (existingId == 0L) {
                 repository.addTimeBlock(entity)
@@ -1967,6 +1999,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteTimeBlock(blockId: Long) {
         viewModelScope.launch {
             repository.deleteTimeBlock(blockId)
+            com.example.audio.CaliperSoundManager.playThud()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun addTimeCategory(
+        name: String,
+        impactType: String,
+        colorHex: String,
+        onCreated: ((TimeCategoryEntity) -> Unit)? = null
+    ) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val created = repository.addTimeCategory(clean, impactType, colorHex)
+            com.example.audio.CaliperSoundManager.playSuccess()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+            onCreated?.invoke(created)
+        }
+    }
+
+    fun updateTimeCategory(category: TimeCategoryEntity) {
+        if (category.name.isBlank()) return
+        viewModelScope.launch {
+            repository.updateTimeCategory(category.copy(name = category.name.trim()))
+            com.example.audio.CaliperSoundManager.playSnap()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun hideOrDeleteTimeCategory(category: TimeCategoryEntity) {
+        viewModelScope.launch {
+            if (category.isDefault) {
+                repository.setTimeCategoryHidden(category.id, true)
+            } else {
+                repository.deleteTimeCategory(category.id)
+            }
             com.example.audio.CaliperSoundManager.playThud()
             com.example.audio.CaliperHapticManager.tick(getApplication())
         }

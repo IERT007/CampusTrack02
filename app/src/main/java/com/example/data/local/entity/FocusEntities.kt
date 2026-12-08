@@ -59,8 +59,28 @@ data class TimeLogEntity(
 )
 
 /**
- * TimeBlockEntity — Chronological Hourly Time-Block Log entry (v2.2.1).
- * Tracks exact startMinute (0..1439) to endMinute (1..1440), activity title, and category bucket.
+ * TimeCategoryEntity — Unlimited custom time tiles for 24-Hour Life Audit (v2.4.2).
+ * Groups every activity into one of 4 impact buckets: PRODUCTIVE, ESSENTIAL, SLEEP, or LEAK.
+ */
+@Entity(
+    tableName = "time_categories",
+    indices = [Index(value = ["name"], unique = true)]
+)
+data class TimeCategoryEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val name: String,
+    val impactType: String, // "PRODUCTIVE", "ESSENTIAL", "SLEEP", "LEAK"
+    val colorHex: String,
+    val isDefault: Boolean = false,
+    val isHidden: Boolean = false,
+    val sortOrder: Int = 0
+)
+
+/**
+ * TimeBlockEntity — Chronological 24-Hour Time-Block Log entry (v2.2.1 -> v2.4.2).
+ * Preserves legacy `bucket` column while adding custom `categoryName`, 4-group `impactType`,
+ * midnight-crossing `isOvernight` support, explicit `durationMinutes`, and optional `note`.
  */
 @Entity(
     tableName = "time_blocks",
@@ -69,10 +89,15 @@ data class TimeLogEntity(
 data class TimeBlockEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0L,
-    val date: String, // "yyyy-MM-dd"
-    val startMinute: Int, // 0..1439 (e.g. 840 = 2:00 PM)
-    val endMinute: Int, // 1..1440 (> startMinute)
+    val date: String, // "yyyy-MM-dd" (wake-up date for overnight sleep blocks)
+    val startMinute: Int, // 0..1439 (e.g. 840 = 2:00 PM; 1410 = 11:30 PM)
+    val endMinute: Int, // 0..1440 (may be < startMinute when isOvernight == true)
     val title: String,
-    val bucket: String, // "SELF_STUDY", "SKILLS", "ROOM", "TIMEPASS"
-    val createdAt: Long = System.currentTimeMillis()
+    val bucket: String, // Legacy compatibility: "SELF_STUDY", "SKILLS", "ROOM", "TIMEPASS"
+    val createdAt: Long = System.currentTimeMillis(),
+    val categoryName: String = "",
+    val impactType: String = "", // "PRODUCTIVE", "ESSENTIAL", "SLEEP", "LEAK"
+    val isOvernight: Boolean = false,
+    val durationMinutes: Int = 0,
+    val note: String = ""
 )

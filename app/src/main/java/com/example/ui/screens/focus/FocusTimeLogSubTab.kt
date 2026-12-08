@@ -1,5 +1,6 @@
 package com.example.ui.screens.focus
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,10 +46,11 @@ import com.example.data.local.entity.HabitLogEntity
 import com.example.data.local.entity.RescheduleOverrideEntity
 import com.example.data.local.entity.SubjectEntity
 import com.example.data.local.entity.TimeBlockEntity
+import com.example.data.local.entity.TimeCategoryEntity
 import com.example.data.local.entity.TimetableSlotEntity
 import com.example.domain.DailyTimeSummary
 import com.example.domain.FocusLogic
-import com.example.domain.TimeLogBucket
+import com.example.domain.TimeImpactType
 import com.example.domain.TimelineBlockItem
 import com.example.domain.TimelineRow
 import com.example.ui.theme.CaliperTheme
@@ -56,13 +58,17 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+val SleepAccentColor = Color(0xFF6366F1)
+val EssentialAccentColor = Color(0xFFF59E0B)
+
 /**
- * Focus Sub-Tab C: Chronological Hourly Time-Block Log (v2.2.1).
+ * Focus Sub-Tab C: 24-Hour Life Audit Timeline (v2.4.2).
  * - Date Switcher (Today / previous days)
- * - Top 24-Hour Auto-Summary Card (auto College lectures + TimeBlockEntity buckets + Fixed Zero-State)
- * - Vertical Chronological Day Timeline merging Auto College Blocks & Manual TimeBlocks
- * - Smart tappable Untracked Gap Indicators (>= 30m) pre-filling Add Block start/end times
+ * - Expandable 24-Hour Auto-Summary Card (4 groups: Productive, Essential, Sleep, Leak + Discretionary Productive %)
+ * - "+ Log Sleep" overnight chip beside "+ Log Block"
+ * - Wake-to-Sleep chronological timeline: Overnight sleep at top -> College / Custom Blocks / Cancelled Class Hooks -> Night
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FocusTimeLogSubTab(
     attendanceLogs: List<AttendanceLogEntity>,
@@ -71,12 +77,27 @@ fun FocusTimeLogSubTab(
     overrides: List<RescheduleOverrideEntity>,
     subjects: List<SubjectEntity>,
     timeBlocks: List<TimeBlockEntity>,
+    timeCategories: List<TimeCategoryEntity> = FocusLogic.defaultTimeCategories(),
     habits: List<HabitEntity> = emptyList(),
     habitLogs: List<HabitLogEntity> = emptyList(),
     dailyStudyGoalMinutes: Int = 180,
+    use24HourFormat: Boolean = false,
     onUpdateDailyStudyGoal: (Int) -> Unit = {},
-    onSaveTimeBlock: (date: String, startMinute: Int, endMinute: Int, title: String, bucket: String, existingId: Long) -> Unit,
+    onSaveTimeBlock: (
+        date: String,
+        startMinute: Int,
+        endMinute: Int,
+        title: String,
+        categoryName: String,
+        impactType: String,
+        isOvernight: Boolean,
+        note: String,
+        existingId: Long
+    ) -> Unit,
     onDeleteTimeBlock: (blockId: Long) -> Unit,
+    onCreateCategory: (name: String, impactType: String, colorHex: String, onCreated: (TimeCategoryEntity) -> Unit) -> Unit = { _, _, _, _ -> },
+    onUpdateCategory: (TimeCategoryEntity) -> Unit = {},
+    onHideOrDeleteCategory: (TimeCategoryEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -131,17 +152,24 @@ fun FocusTimeLogSubTab(
         )
     }
 
+    val categoryLookup = remember(timeCategories) {
+        timeCategories.associateBy { it.name.lowercase(Locale.ENGLISH) }
+    }
+
     var showBlockSheet by remember { mutableStateOf(false) }
     var editingBlock by remember { mutableStateOf<TimeBlockEntity?>(null) }
     var prefillStart by remember { mutableStateOf<Int?>(null) }
     var prefillEnd by remember { mutableStateOf<Int?>(null) }
+    var prefillCategoryName by remember { mutableStateOf<String?>(null) }
+    var prefillOvernight by remember { mutableStateOf(false) }
     var showGoalDialog by remember { mutableStateOf(false) }
+    var expandBreakdown by remember(selectedDateStr) { mutableStateOf(false) }
 
-    val collegeColor = colors.primaryAccent
-    val studyColor = colors.safeGreen
-    val skillsColor = colors.warnAmber
-    val roomColor = colors.offSlate
+    val productiveColor = colors.safeGreen
+    val essentialColor = EssentialAccentColor
+    val sleepColor = SleepAccentColor
     val leakColor = colors.dangerRed
+    val collegeColor = colors.primaryAccent
 
     val encouragementText = remember(summary, dailyStudyGoalMinutes) {
         FocusLogic.buildEncouragementMessage(summary, dailyStudyGoalMinutes)
@@ -225,7 +253,7 @@ fun FocusTimeLogSubTab(
             }
         }
 
-        // 1B. Compact 7-Day Study Goal & Weekly Summary Pill (tappable to edit goal)
+        // 1B. Compact 7-Day Study Goal & Weekly Summary Pill
         item {
             Row(
                 modifier = Modifier
@@ -280,7 +308,7 @@ fun FocusTimeLogSubTab(
             }
         }
 
-        // 2. Top 24-Hour Auto-Summary Card (Fixed Zero-State Bug)
+        // 2. Realistic 24-Hour Life Audit Summary Card (Tappable to expand per-tile breakdown)
         item {
             Column(
                 modifier = Modifier
@@ -288,40 +316,64 @@ fun FocusTimeLogSubTab(
                     .clip(RoundedCornerShape(20.dp))
                     .background(colors.surface)
                     .border(0.5.dp, colors.border, RoundedCornerShape(20.dp))
+                    .clickable {
+                        if (summary.tileBreakdown.isNotEmpty()) {
+                            CaliperSoundManager.playSnap(view)
+                            expandBreakdown = !expandBreakdown
+                        }
+                    }
                     .padding(16.dp)
                     .testTag("timelog_summary_card"),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "24-Hour Auto-Summary",
-                            color = colors.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "24-Hour Life Audit",
+                                color = colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (summary.tileBreakdown.isNotEmpty()) {
+                                Icon(
+                                    imageVector = if (expandBreakdown) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = "Toggle breakdown",
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = if (summary.hasLoggedData) {
-                                "${FocusLogic.formatMinutesCompact(summary.totalLoggedMinutes)} logged • ${FocusLogic.formatMinutesCompact(summary.productiveMinutes)} productive"
+                                "${FocusLogic.formatHoursDecimal(summary.totalLoggedMinutes)} / 24h logged • ${FocusLogic.formatHoursDecimal(summary.untrackedMinutes)} untracked"
                             } else {
-                                "No blocks or lectures logged yet"
+                                "0.0h / 24h logged • 24.0h open"
                             },
                             color = colors.textSecondary,
                             fontSize = 11.5.sp
                         )
                     }
 
-                    // Fixed Zero-State Pill: "--% • No Data" when totalLoggedMinutes == 0
+                    // Discretionary Productive % Pill: Productive / (Productive + Leak)
                     val ratio = summary.productiveRatioPercent
                     val pillColor = when {
                         ratio == null -> colors.textSecondary
                         ratio >= 65 -> colors.safeGreen
                         ratio >= 40 -> colors.warnAmber
                         else -> colors.dangerRed
+                    }
+                    val pillLabel = when {
+                        ratio != null -> "$ratio% Productive"
+                        summary.isRoutineOnly -> "Routine Only"
+                        else -> "--%"
                     }
                     Box(
                         modifier = Modifier
@@ -334,7 +386,7 @@ fun FocusTimeLogSubTab(
                             .testTag("timelog_productive_pill")
                     ) {
                         Text(
-                            text = if (ratio == null) "No Data" else "$ratio% Productive",
+                            text = pillLabel,
                             color = pillColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -342,29 +394,84 @@ fun FocusTimeLogSubTab(
                     }
                 }
 
-                // Native Compose Proportional Stacked Progress Bar
+                // Native Compose 4-Group Proportional Stacked Progress Bar
                 TimeStackedBar(
                     summary = summary,
                     collegeColor = collegeColor,
-                    studyColor = studyColor,
-                    skillsColor = skillsColor,
-                    roomColor = roomColor,
+                    studyColor = productiveColor,
+                    skillsColor = productiveColor,
+                    roomColor = essentialColor,
+                    sleepColor = sleepColor,
                     leakColor = leakColor,
                     barHeight = 10.dp
                 )
 
-                // Crisp Category Total Pills
+                // 4 Clean Impact Group Totals
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    CategoryTotalPill("College", summary.collegeMinutes, collegeColor)
-                    CategoryTotalPill("Study", summary.selfStudyMinutes, studyColor)
-                    CategoryTotalPill("Skills", summary.skillsMinutes, skillsColor)
-                    CategoryTotalPill("Room", summary.roomMinutes, roomColor)
-                    CategoryTotalPill("Leak", summary.timepassMinutes, leakColor)
+                    CategoryTotalPill("Productive", summary.productiveMinutes, productiveColor)
+                    CategoryTotalPill("Essential", summary.effectiveEssentialMinutes, essentialColor)
+                    CategoryTotalPill("Sleep", summary.sleepMinutes, sleepColor)
+                    CategoryTotalPill("Leak", summary.leakMinutes, leakColor)
+                }
+
+                // Expandable Per-Tile Breakdown
+                AnimatedVisibility(visible = expandBreakdown && summary.tileBreakdown.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceVariant.copy(alpha = 0.7f))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "PER-TILE BREAKDOWN",
+                            color = colors.textMuted,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.7.sp
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            summary.tileBreakdown.forEach { (tileName, mins) ->
+                                val cat = categoryLookup[tileName.lowercase(Locale.ENGLISH)]
+                                val dotColor = when {
+                                    tileName == "College" -> collegeColor
+                                    cat != null -> parseHexColorSafe(cat.colorHex, colors.primaryAccent)
+                                    else -> colors.primaryAccent
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.surface)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                    Text(
+                                        text = "$tileName ${FocusLogic.formatMinutesCompact(mins)}",
+                                        color = colors.textPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Grounded Encouragement Strip
@@ -393,7 +500,7 @@ fun FocusTimeLogSubTab(
             }
         }
 
-        // 3. Day Timeline Section Header + Prominent "+ Log Block" Button
+        // 3. Day Timeline Section Header + "+ Log Sleep" & "+ Log Block" Action Chips
         item {
             Row(
                 modifier = Modifier
@@ -411,39 +518,82 @@ fun FocusTimeLogSubTab(
                 )
 
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.primaryAccent)
-                        .clickable {
-                            CaliperSoundManager.playSnap(view)
-                            CaliperHapticManager.tick(context)
-                            editingBlock = null
-                            prefillStart = null
-                            prefillEnd = null
-                            showBlockSheet = true
-                        }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                        .testTag("timelog_add_block_btn"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Log Time Block",
-                        tint = colors.onPrimaryAccent,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Log Block",
-                        color = colors.onPrimaryAccent,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    // Dedicated "+ Log Sleep" Action Chip
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(sleepColor.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
+                            .border(0.6.dp, sleepColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                editingBlock = null
+                                prefillCategoryName = "Night Sleep"
+                                prefillOvernight = true
+                                prefillStart = 23 * 60 + 30
+                                prefillEnd = 6 * 60 + 30
+                                showBlockSheet = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("timelog_add_sleep_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = "Log Sleep",
+                            tint = sleepColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "+ Log Sleep",
+                            color = sleepColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // Prominent "+ Log Block" Action Chip
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.primaryAccent)
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                editingBlock = null
+                                prefillCategoryName = null
+                                prefillOvernight = false
+                                prefillStart = null
+                                prefillEnd = null
+                                showBlockSheet = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("timelog_add_block_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Log Time Block",
+                            tint = colors.onPrimaryAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Log Block",
+                            color = colors.onPrimaryAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
 
-        // 4. Chronological Timeline Items + Untracked Gap Indicators
+        // 4. Chronological Timeline Items + Cancelled Class Gap Hooks + Untracked Gap Indicators
         if (timelineRows.isEmpty()) {
             item {
                 Column(
@@ -463,24 +613,27 @@ fun FocusTimeLogSubTab(
                         modifier = Modifier.size(28.dp)
                     )
                     Text(
-                        text = "Your timeline is open",
+                        text = "Your 24-hour timeline is open",
                         color = colors.textPrimary,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Present college lectures appear here automatically. Log self-study, skills, room routines, or leaks in 2 seconds.",
+                        text = "Log last night's sleep, college lectures appear automatically, and tap any custom tile to track your real day.",
                         color = colors.textSecondary,
                         fontSize = 11.5.sp
                     )
                     UntrackedGapRow(
                         startMinute = 9 * 60,
                         endMinute = 11 * 60,
-                        customLabel = "+ Log Morning Block (09:00 AM – 11:00 AM)",
+                        use24HourFormat = use24HourFormat,
+                        customLabel = "+ Log Morning Block (${FocusLogic.formatMinuteOfDay(9 * 60, use24HourFormat)} – ${FocusLogic.formatMinuteOfDay(11 * 60, use24HourFormat)})",
                         onClick = {
                             CaliperSoundManager.playSnap(view)
                             CaliperHapticManager.tick(context)
                             editingBlock = null
+                            prefillCategoryName = null
+                            prefillOvernight = false
                             prefillStart = 9 * 60
                             prefillEnd = 11 * 60
                             showBlockSheet = true
@@ -497,19 +650,41 @@ fun FocusTimeLogSubTab(
                             is TimelineBlockItem.AutoCollegeBlock -> b.key
                             is TimelineBlockItem.ManualTimeBlock -> "manual_${b.block.id}"
                         }
+                        is TimelineRow.CancelledClassGapRow -> row.key
                         is TimelineRow.GapRow -> "gap_${row.startMinute}_${row.endMinute}"
                     }
                 }
             ) { row ->
                 when (row) {
-                    is TimelineRow.GapRow -> {
-                        UntrackedGapRow(
+                    is TimelineRow.CancelledClassGapRow -> {
+                        CancelledClassGapHookRow(
+                            subjectName = row.subjectName,
                             startMinute = row.startMinute,
                             endMinute = row.endMinute,
+                            use24HourFormat = use24HourFormat,
                             onClick = {
                                 CaliperSoundManager.playSnap(view)
                                 CaliperHapticManager.tick(context)
                                 editingBlock = null
+                                prefillCategoryName = null
+                                prefillOvernight = false
+                                prefillStart = row.startMinute
+                                prefillEnd = row.endMinute
+                                showBlockSheet = true
+                            }
+                        )
+                    }
+                    is TimelineRow.GapRow -> {
+                        UntrackedGapRow(
+                            startMinute = row.startMinute,
+                            endMinute = row.endMinute,
+                            use24HourFormat = use24HourFormat,
+                            onClick = {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                editingBlock = null
+                                prefillCategoryName = null
+                                prefillOvernight = false
                                 prefillStart = row.startMinute
                                 prefillEnd = row.endMinute
                                 showBlockSheet = true
@@ -522,6 +697,9 @@ fun FocusTimeLogSubTab(
                                 TimelineBlockCard(
                                     startMinute = item.startMinute,
                                     endMinute = item.endMinute,
+                                    durationMinutes = item.durationMinutes,
+                                    isOvernight = false,
+                                    use24HourFormat = use24HourFormat,
                                     title = item.subjectName,
                                     subtitle = if (item.isEstimatedTime) "${item.roomNo} • Est. 1h 30m" else item.roomNo,
                                     badgeLabel = "Auto • Attendance",
@@ -534,30 +712,40 @@ fun FocusTimeLogSubTab(
                             }
                             is TimelineBlockItem.ManualTimeBlock -> {
                                 val blk = item.block
-                                val bucketEnum = TimeLogBucket.entries.find { it.key == blk.bucket } ?: TimeLogBucket.SELF_STUDY
-                                val accent = when (bucketEnum) {
-                                    TimeLogBucket.SELF_STUDY -> studyColor
-                                    TimeLogBucket.SKILLS -> skillsColor
-                                    TimeLogBucket.ROOM -> roomColor
-                                    TimeLogBucket.TIMEPASS -> leakColor
+                                val catName = FocusLogic.resolveCategoryName(blk)
+                                val impact = FocusLogic.resolveImpactType(blk)
+                                val catEntity = categoryLookup[catName.lowercase(Locale.ENGLISH)]
+                                val impactFallback = when (impact) {
+                                    TimeImpactType.PRODUCTIVE -> productiveColor
+                                    TimeImpactType.ESSENTIAL -> essentialColor
+                                    TimeImpactType.SLEEP -> sleepColor
+                                    TimeImpactType.LEAK -> leakColor
                                 }
-                                val pillLabel = when (bucketEnum) {
-                                    TimeLogBucket.SELF_STUDY -> "Self-Study"
-                                    TimeLogBucket.SKILLS -> "Skills"
-                                    TimeLogBucket.ROOM -> "Room"
-                                    TimeLogBucket.TIMEPASS -> "Timepass"
+                                val accent = parseHexColorSafe(catEntity?.colorHex, impactFallback)
+                                val subtitleText = buildString {
+                                    if (blk.note.isNotBlank()) {
+                                        append(blk.note)
+                                    } else {
+                                        append(impact.label)
+                                        if (item.isOvernight) append(" • Overnight")
+                                    }
                                 }
                                 TimelineBlockCard(
                                     startMinute = blk.startMinute,
                                     endMinute = blk.endMinute,
+                                    durationMinutes = item.durationMinutes,
+                                    isOvernight = item.isOvernight,
+                                    use24HourFormat = use24HourFormat,
                                     title = blk.title,
-                                    subtitle = bucketEnum.subtitle,
-                                    badgeLabel = pillLabel,
+                                    subtitle = subtitleText,
+                                    badgeLabel = catName,
                                     accentColor = accent,
                                     isReadOnly = false,
                                     onEdit = {
                                         CaliperSoundManager.playSnap(view)
                                         editingBlock = blk
+                                        prefillCategoryName = null
+                                        prefillOvernight = false
                                         prefillStart = null
                                         prefillEnd = null
                                         showBlockSheet = true
@@ -576,27 +764,37 @@ fun FocusTimeLogSubTab(
     if (showBlockSheet) {
         TimeBlockAddEditSheet(
             dateLabel = dateHeadingLabel,
+            categories = timeCategories,
+            allTimeBlocks = timeBlocks,
             editingBlock = editingBlock,
             prefillStartMinute = prefillStart,
             prefillEndMinute = prefillEnd,
+            prefillCategoryName = prefillCategoryName,
+            prefillOvernight = prefillOvernight,
+            use24HourFormat = use24HourFormat,
             onDismiss = {
                 showBlockSheet = false
                 editingBlock = null
+                prefillCategoryName = null
+                prefillOvernight = false
                 prefillStart = null
                 prefillEnd = null
             },
-            onSave = { startMin, endMin, title, bucket, existingId ->
-                onSaveTimeBlock(selectedDateStr, startMin, endMin, title, bucket, existingId)
+            onSave = { startMin, endMin, title, categoryName, impactType, isOvernight, note, existingId ->
+                onSaveTimeBlock(selectedDateStr, startMin, endMin, title, categoryName, impactType, isOvernight, note, existingId)
             },
-            onDelete = { id -> onDeleteTimeBlock(id) }
+            onDelete = { id -> onDeleteTimeBlock(id) },
+            onCreateCategory = onCreateCategory,
+            onUpdateCategory = onUpdateCategory,
+            onHideOrDeleteCategory = onHideOrDeleteCategory
         )
     }
 
     if (showGoalDialog) {
-        var draftGoalMins by remember(dailyStudyGoalMinutes) { mutableStateOf(dailyStudyGoalMinutes) }
+        var draftGoalMins by remember(dailyStudyGoalMinutes) { mutableIntStateOf(dailyStudyGoalMinutes) }
         AlertDialog(
             onDismissRequest = { showGoalDialog = false },
-            containerColor = colors.surfaceVariant,
+            containerColor = colors.surface,
             title = {
                 Text(
                     text = "Daily Study Goal",
@@ -607,7 +805,7 @@ fun FocusTimeLogSubTab(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Target combined Self-Study + Skills duration per day. Used in Audit Calendar and 7-Day Insights.",
+                        text = "Target combined Self-Study + Skills duration per day. Used in Audit Calendar and Insights.",
                         color = colors.textSecondary,
                         fontSize = 12.sp
                     )
@@ -666,7 +864,7 @@ fun FocusTimeLogSubTab(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) colors.primaryAccent else colors.surface)
+                                    .background(if (selected) colors.primaryAccent else colors.surfaceVariant)
                                     .clickable {
                                         CaliperSoundManager.playSnap(view)
                                         draftGoalMins = preset
@@ -743,6 +941,9 @@ private fun CategoryTotalPill(
 private fun TimelineBlockCard(
     startMinute: Int,
     endMinute: Int,
+    durationMinutes: Int,
+    isOvernight: Boolean,
+    use24HourFormat: Boolean,
     title: String,
     subtitle: String,
     badgeLabel: String,
@@ -753,7 +954,6 @@ private fun TimelineBlockCard(
     testTag: String
 ) {
     val colors = CaliperTheme.colors
-    val duration = (endMinute - startMinute).coerceAtLeast(0)
 
     Row(
         modifier = Modifier
@@ -764,18 +964,19 @@ private fun TimelineBlockCard(
     ) {
         // Left Column: Exact Time Range & Duration Chip
         Column(
-            modifier = Modifier.width(68.dp),
+            modifier = Modifier.width(74.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = FocusLogic.formatMinuteOfDay(startMinute),
+                text = FocusLogic.formatMinuteOfDay(startMinute, use24HourFormat) + if (isOvernight) " (prev)" else "",
                 color = colors.textPrimary,
-                fontSize = 11.sp,
+                fontSize = if (isOvernight) 9.5.sp else 11.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = FocusLogic.formatMinuteOfDay(endMinute),
+                text = FocusLogic.formatMinuteOfDay(endMinute, use24HourFormat),
                 color = colors.textSecondary,
                 fontSize = 10.sp,
                 maxLines = 1
@@ -788,7 +989,7 @@ private fun TimelineBlockCard(
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = FocusLogic.formatMinutesCompact(duration),
+                    text = FocusLogic.formatMinutesCompact(durationMinutes),
                     color = accentColor,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -800,7 +1001,7 @@ private fun TimelineBlockCard(
         // Center Vertical Timeline Spine & Node Dot
         Box(
             modifier = Modifier
-                .width(20.dp)
+                .width(18.dp)
                 .fillMaxHeight(),
             contentAlignment = Alignment.Center
         ) {
@@ -888,15 +1089,92 @@ private fun TimelineBlockCard(
 }
 
 @Composable
+private fun CancelledClassGapHookRow(
+    subjectName: String,
+    startMinute: Int,
+    endMinute: Int,
+    use24HourFormat: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = CaliperTheme.colors
+    val timeRange = "${FocusLogic.formatMinuteOfDay(startMinute, use24HourFormat)} – ${FocusLogic.formatMinuteOfDay(endMinute, use24HourFormat)}"
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.warnAmber.copy(alpha = if (colors.isDark) 0.10f else 0.08f))
+            .clickable(onClick = onClick)
+            .testTag("timeline_cancelled_gap_${startMinute}_${endMinute}")
+    ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawRoundRect(
+                color = colors.warnAmber.copy(alpha = 0.55f),
+                cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                )
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(colors.warnAmber.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EventBusy,
+                    contentDescription = "Cancelled class slot",
+                    tint = colors.warnAmber,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Class Cancelled • $subjectName ($timeRange)",
+                    color = colors.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Tap to log what you did",
+                    color = colors.warnAmber,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.AddCircleOutline,
+                contentDescription = "Log cancelled slot",
+                tint = colors.warnAmber,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun UntrackedGapRow(
     startMinute: Int,
     endMinute: Int,
+    use24HourFormat: Boolean = false,
     customLabel: String? = null,
     onClick: () -> Unit
 ) {
     val colors = CaliperTheme.colors
     val gapMins = (endMinute - startMinute).coerceAtLeast(0)
-    val label = customLabel ?: "+ Log ${FocusLogic.formatMinuteOfDay(startMinute)} – ${FocusLogic.formatMinuteOfDay(endMinute)} (${FocusLogic.formatMinutesCompact(gapMins)} untracked)"
+    val label = customLabel ?: "+ Log ${FocusLogic.formatMinuteOfDay(startMinute, use24HourFormat)} – ${FocusLogic.formatMinuteOfDay(endMinute, use24HourFormat)} (${FocusLogic.formatMinutesCompact(gapMins)} untracked)"
 
     Box(
         modifier = Modifier
@@ -950,15 +1228,17 @@ fun TimeStackedBar(
     roomColor: Color,
     leakColor: Color,
     barHeight: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sleepColor: Color = SleepAccentColor
 ) {
     val colors = CaliperTheme.colors
+    val productiveTotal = summary.productiveMinutes
     val segments = listOf(
         summary.collegeMinutes to collegeColor,
-        summary.selfStudyMinutes to studyColor,
-        summary.skillsMinutes to skillsColor,
-        summary.roomMinutes to roomColor,
-        summary.timepassMinutes to leakColor
+        (productiveTotal - summary.collegeMinutes).coerceAtLeast(0) to studyColor,
+        summary.effectiveEssentialMinutes to roomColor,
+        summary.sleepMinutes to sleepColor,
+        summary.leakMinutes to leakColor
     ).filter { it.first > 0 }
 
     Row(
