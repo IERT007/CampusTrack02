@@ -60,6 +60,7 @@ import java.util.Locale
 
 val SleepAccentColor = Color(0xFF6366F1)
 val EssentialAccentColor = Color(0xFFF59E0B)
+val RechargeAccentColor = Color(0xFF0EA5E9)
 
 /**
  * Focus Sub-Tab C: 24-Hour Life Audit Timeline (v2.4.2).
@@ -81,8 +82,10 @@ fun FocusTimeLogSubTab(
     habits: List<HabitEntity> = emptyList(),
     habitLogs: List<HabitLogEntity> = emptyList(),
     dailyStudyGoalMinutes: Int = 180,
+    dailyRechargeBudgetMinutes: Int = 120,
     use24HourFormat: Boolean = false,
     onUpdateDailyStudyGoal: (Int) -> Unit = {},
+    onUpdateDailyRechargeBudget: (Int) -> Unit = {},
     onSaveTimeBlock: (
         date: String,
         startMinute: Int,
@@ -115,18 +118,19 @@ fun FocusTimeLogSubTab(
         else selectedDate.format(displayFormatter)
     }
 
-    val summary = remember(selectedDateStr, attendanceLogs, regularSlots, extraSlots, overrides, timeBlocks) {
+    val summary = remember(selectedDateStr, attendanceLogs, regularSlots, extraSlots, overrides, timeBlocks, dailyRechargeBudgetMinutes) {
         FocusLogic.buildDailyTimeSummaryFromBlocks(
             dateStr = selectedDateStr,
             logs = attendanceLogs,
             regularSlots = regularSlots,
             extraSlots = extraSlots,
             overrides = overrides,
-            timeBlocks = timeBlocks
+            timeBlocks = timeBlocks,
+            dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes
         )
     }
 
-    val weeklyInsights = remember(today, attendanceLogs, regularSlots, extraSlots, overrides, timeBlocks, habits, habitLogs, dailyStudyGoalMinutes) {
+    val weeklyInsights = remember(today, attendanceLogs, regularSlots, extraSlots, overrides, timeBlocks, habits, habitLogs, dailyStudyGoalMinutes, dailyRechargeBudgetMinutes) {
         FocusLogic.computeSevenDayInsights(
             endDate = today,
             logs = attendanceLogs,
@@ -136,7 +140,8 @@ fun FocusTimeLogSubTab(
             timeBlocks = timeBlocks,
             habits = habits,
             habitLogs = habitLogs,
-            dailyStudyGoalMinutes = dailyStudyGoalMinutes
+            dailyStudyGoalMinutes = dailyStudyGoalMinutes,
+            dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes
         )
     }
 
@@ -167,6 +172,7 @@ fun FocusTimeLogSubTab(
 
     val productiveColor = colors.safeGreen
     val essentialColor = EssentialAccentColor
+    val rechargeColor = RechargeAccentColor
     val sleepColor = SleepAccentColor
     val leakColor = colors.dangerRed
     val collegeColor = colors.primaryAccent
@@ -283,7 +289,7 @@ fun FocusTimeLogSubTab(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Goal: ${FocusLogic.formatHoursDecimal(dailyStudyGoalMinutes)}/day • 7d Avg: ${FocusLogic.formatHoursDecimal(weeklyInsights.avgStudyMinutesPerDay)}",
+                        text = "Study Goal ${FocusLogic.formatHoursDecimal(dailyStudyGoalMinutes)} • Recharge ${FocusLogic.formatHoursDecimal(dailyRechargeBudgetMinutes)}",
                         color = colors.textPrimary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -362,8 +368,8 @@ fun FocusTimeLogSubTab(
                         )
                     }
 
-                    // Discretionary Productive % Pill: Productive / (Productive + Leak)
-                    val ratio = summary.productiveRatioPercent
+                    // Target-First Focus Balance % Pill: Core / (Core + totalDrift)
+                    val ratio = summary.focusBalancePercent
                     val pillColor = when {
                         ratio == null -> colors.textSecondary
                         ratio >= 65 -> colors.safeGreen
@@ -371,7 +377,7 @@ fun FocusTimeLogSubTab(
                         else -> colors.dangerRed
                     }
                     val pillLabel = when {
-                        ratio != null -> "$ratio% Productive"
+                        ratio != null -> "$ratio% Balance"
                         summary.isRoutineOnly -> "Routine Only"
                         else -> "--%"
                     }
@@ -394,29 +400,35 @@ fun FocusTimeLogSubTab(
                     }
                 }
 
-                // Native Compose 4-Group Proportional Stacked Progress Bar
+                // Native Compose 4-Tier Balanced Proportional Stacked Progress Bar
                 TimeStackedBar(
                     summary = summary,
                     collegeColor = collegeColor,
                     studyColor = productiveColor,
                     skillsColor = productiveColor,
                     roomColor = essentialColor,
+                    rechargeColor = rechargeColor,
                     sleepColor = sleepColor,
                     leakColor = leakColor,
                     barHeight = 10.dp
                 )
 
-                // 4 Clean Impact Group Totals
+                // Clean 4-Tier + Drift Totals
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    CategoryTotalPill("Productive", summary.productiveMinutes, productiveColor)
+                    CategoryTotalPill("Core", summary.productiveMinutes, productiveColor)
                     CategoryTotalPill("Essential", summary.effectiveEssentialMinutes, essentialColor)
+                    CategoryTotalPill(
+                        label = if (summary.overflowDriftMinutes > 0) "Recharge (Cap)" else "Recharge",
+                        minutes = summary.normalRechargeMinutes,
+                        color = rechargeColor
+                    )
                     CategoryTotalPill("Sleep", summary.sleepMinutes, sleepColor)
-                    CategoryTotalPill("Leak", summary.leakMinutes, leakColor)
+                    CategoryTotalPill("Drift", summary.totalDriftMinutes, leakColor)
                 }
 
                 // Expandable Per-Tile Breakdown
@@ -718,10 +730,15 @@ fun FocusTimeLogSubTab(
                                 val impactFallback = when (impact) {
                                     TimeImpactType.PRODUCTIVE -> productiveColor
                                     TimeImpactType.ESSENTIAL -> essentialColor
+                                    TimeImpactType.RECHARGE -> rechargeColor
                                     TimeImpactType.SLEEP -> sleepColor
                                     TimeImpactType.LEAK -> leakColor
                                 }
-                                val accent = parseHexColorSafe(catEntity?.colorHex, impactFallback)
+                                val accent = if (impact == TimeImpactType.LEAK && catEntity?.impactType == TimeImpactType.RECHARGE.key) {
+                                    leakColor
+                                } else {
+                                    parseHexColorSafe(catEntity?.colorHex, impactFallback)
+                                }
                                 val subtitleText = buildString {
                                     if (blk.note.isNotBlank()) {
                                         append(blk.note)
@@ -792,12 +809,13 @@ fun FocusTimeLogSubTab(
 
     if (showGoalDialog) {
         var draftGoalMins by remember(dailyStudyGoalMinutes) { mutableIntStateOf(dailyStudyGoalMinutes) }
+        var draftRechargeMins by remember(dailyRechargeBudgetMinutes) { mutableIntStateOf(dailyRechargeBudgetMinutes) }
         AlertDialog(
             onDismissRequest = { showGoalDialog = false },
             containerColor = colors.surface,
             title = {
                 Text(
-                    text = "Daily Study Goal",
+                    text = "Daily Targets & Budget",
                     color = colors.textPrimary,
                     fontWeight = FontWeight.Bold
                 )
@@ -805,9 +823,10 @@ fun FocusTimeLogSubTab(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Target combined Self-Study + Skills duration per day. Used in Audit Calendar and Insights.",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp
+                        text = "Daily Study Goal (Self-Study + Skills)",
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -825,7 +844,7 @@ fun FocusTimeLogSubTab(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.RemoveCircleOutline,
-                                contentDescription = "Decrease 30 minutes",
+                                contentDescription = "Decrease study goal 30 minutes",
                                 tint = if (draftGoalMins > 60) colors.primaryAccent else colors.textMuted
                             )
                         }
@@ -833,7 +852,7 @@ fun FocusTimeLogSubTab(
                         Text(
                             text = FocusLogic.formatHoursDecimal(draftGoalMins),
                             color = colors.textPrimary,
-                            fontSize = 24.sp,
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -848,7 +867,7 @@ fun FocusTimeLogSubTab(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.AddCircleOutline,
-                                contentDescription = "Increase 30 minutes",
+                                contentDescription = "Increase study goal 30 minutes",
                                 tint = if (draftGoalMins < 480) colors.primaryAccent else colors.textMuted
                             )
                         }
@@ -869,13 +888,99 @@ fun FocusTimeLogSubTab(
                                         CaliperSoundManager.playSnap(view)
                                         draftGoalMins = preset
                                     }
-                                    .padding(vertical = 7.dp),
+                                    .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = FocusLogic.formatHoursDecimal(preset),
                                     color = if (selected) colors.onPrimaryAccent else colors.textSecondary,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Text(
+                        text = "Daily Recharge Budget (0.5h – 4.0h)",
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Guilt-free leisure allowance. Time beyond this budget counts as overflow drift.",
+                        color = colors.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (draftRechargeMins > 30) {
+                                    CaliperSoundManager.playSnap(view)
+                                    draftRechargeMins = (draftRechargeMins - 30).coerceAtLeast(30)
+                                }
+                            },
+                            enabled = draftRechargeMins > 30
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RemoveCircleOutline,
+                                contentDescription = "Decrease recharge budget 30 minutes",
+                                tint = if (draftRechargeMins > 30) RechargeAccentColor else colors.textMuted
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = FocusLogic.formatHoursDecimal(draftRechargeMins),
+                            color = RechargeAccentColor,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        IconButton(
+                            onClick = {
+                                if (draftRechargeMins < 240) {
+                                    CaliperSoundManager.playSnap(view)
+                                    draftRechargeMins = (draftRechargeMins + 30).coerceAtMost(240)
+                                }
+                            },
+                            enabled = draftRechargeMins < 240
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddCircleOutline,
+                                contentDescription = "Increase recharge budget 30 minutes",
+                                tint = if (draftRechargeMins < 240) RechargeAccentColor else colors.textMuted
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(60, 90, 120, 180).forEach { preset ->
+                            val selected = draftRechargeMins == preset
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) RechargeAccentColor else colors.surfaceVariant)
+                                    .clickable {
+                                        CaliperSoundManager.playSnap(view)
+                                        draftRechargeMins = preset
+                                    }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = FocusLogic.formatHoursDecimal(preset),
+                                    color = if (selected) Color.White else colors.textSecondary,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -887,6 +992,7 @@ fun FocusTimeLogSubTab(
                 Button(
                     onClick = {
                         onUpdateDailyStudyGoal(draftGoalMins)
+                        onUpdateDailyRechargeBudget(draftRechargeMins)
                         showGoalDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -895,7 +1001,7 @@ fun FocusTimeLogSubTab(
                     ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Save Goal", fontWeight = FontWeight.Bold)
+                    Text("Save", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1229,7 +1335,8 @@ fun TimeStackedBar(
     leakColor: Color,
     barHeight: Dp,
     modifier: Modifier = Modifier,
-    sleepColor: Color = SleepAccentColor
+    sleepColor: Color = SleepAccentColor,
+    rechargeColor: Color = RechargeAccentColor
 ) {
     val colors = CaliperTheme.colors
     val productiveTotal = summary.productiveMinutes
@@ -1237,8 +1344,9 @@ fun TimeStackedBar(
         summary.collegeMinutes to collegeColor,
         (productiveTotal - summary.collegeMinutes).coerceAtLeast(0) to studyColor,
         summary.effectiveEssentialMinutes to roomColor,
+        summary.normalRechargeMinutes to rechargeColor,
         summary.sleepMinutes to sleepColor,
-        summary.leakMinutes to leakColor
+        summary.totalDriftMinutes to leakColor
     ).filter { it.first > 0 }
 
     Row(

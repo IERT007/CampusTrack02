@@ -74,6 +74,7 @@ fun SettingsScreen(
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
     val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+    val dailyRechargeBudgetMinutes by viewModel.dailyRechargeBudgetMinutes.collectAsState()
     val eodReminderEnabled by viewModel.eodReminderEnabled.collectAsState()
     val eodReminderTime by viewModel.eodReminderTime.collectAsState()
     val allLogs by viewModel.logs.collectAsState()
@@ -456,6 +457,81 @@ fun SettingsScreen(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = "Increase study goal by 30 minutes",
                                     tint = if (dailyStudyGoalMinutes < 480) colors.primaryAccent else colors.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // v2.4.3 Configurable Daily Recharge Budget Stepper (0.5h – 4.0h in 30m increments)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_daily_recharge_budget_row"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Daily Recharge Budget", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Guilt-free leisure allowance before overflow drift", color = colors.textSecondary, fontSize = 11.sp)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surfaceVariant)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (dailyRechargeBudgetMinutes > 30) {
+                                        viewModel.setDailyRechargeBudgetMinutes(dailyRechargeBudgetMinutes - 30)
+                                    }
+                                },
+                                enabled = dailyRechargeBudgetMinutes > 30,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("settings_recharge_minus_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Remove,
+                                    contentDescription = "Decrease recharge budget by 30 minutes",
+                                    tint = if (dailyRechargeBudgetMinutes > 30) com.example.ui.screens.focus.RechargeAccentColor else colors.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = FocusLogic.formatHoursDecimal(dailyRechargeBudgetMinutes),
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("settings_recharge_value")
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (dailyRechargeBudgetMinutes < 240) {
+                                        viewModel.setDailyRechargeBudgetMinutes(dailyRechargeBudgetMinutes + 30)
+                                    }
+                                },
+                                enabled = dailyRechargeBudgetMinutes < 240,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("settings_recharge_plus_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Increase recharge budget by 30 minutes",
+                                    tint = if (dailyRechargeBudgetMinutes < 240) com.example.ui.screens.focus.RechargeAccentColor else colors.textMuted,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }

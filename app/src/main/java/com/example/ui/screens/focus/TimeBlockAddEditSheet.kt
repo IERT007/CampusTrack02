@@ -124,6 +124,20 @@ fun TimeBlockAddEditSheet(
         TimeImpactType.fromKey(selectedCategory.impactType) ?: TimeImpactType.PRODUCTIVE
     }
 
+    // Context-aware intent toggle for RECHARGE tiles: Planned Break (RECHARGE) vs Wasted/Distracted (LEAK)
+    var markRechargeAsDrift by remember(editingBlock, selectedCategory.name) {
+        mutableStateOf(
+            editingBlock != null &&
+                selectedImpact == TimeImpactType.RECHARGE &&
+                FocusLogic.resolveImpactType(editingBlock) == TimeImpactType.LEAK
+        )
+    }
+    val effectiveImpact = if (selectedImpact == TimeImpactType.RECHARGE && markRechargeAsDrift) {
+        TimeImpactType.LEAK
+    } else {
+        selectedImpact
+    }
+
     var isOvernight by remember(editingBlock, prefillOvernight) {
         mutableStateOf(
             when {
@@ -165,13 +179,18 @@ fun TimeBlockAddEditSheet(
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
     var managingCategory by remember { mutableStateOf<TimeCategoryEntity?>(null) }
 
-    val fallbackAccent = when (selectedImpact) {
+    val fallbackAccent = when (effectiveImpact) {
         TimeImpactType.PRODUCTIVE -> colors.safeGreen
         TimeImpactType.ESSENTIAL -> colors.warnAmber
-        TimeImpactType.SLEEP -> Color(0xFF6366F1)
+        TimeImpactType.RECHARGE -> RechargeAccentColor
+        TimeImpactType.SLEEP -> SleepAccentColor
         TimeImpactType.LEAK -> colors.dangerRed
     }
-    val tileAccent = parseHexColorSafe(selectedCategory.colorHex, fallbackAccent)
+    val tileAccent = if (selectedImpact == TimeImpactType.RECHARGE && markRechargeAsDrift) {
+        colors.dangerRed
+    } else {
+        parseHexColorSafe(selectedCategory.colorHex, fallbackAccent)
+    }
 
     val effectiveOvernight = isOvernight && startMinute > endMinute
     val durationMinutes = FocusLogic.computeDurationMinutes(startMinute, endMinute, effectiveOvernight)
@@ -294,7 +313,8 @@ fun TimeBlockAddEditSheet(
                             when (catImpact) {
                                 TimeImpactType.PRODUCTIVE -> colors.safeGreen
                                 TimeImpactType.ESSENTIAL -> colors.warnAmber
-                                TimeImpactType.SLEEP -> Color(0xFF6366F1)
+                                TimeImpactType.RECHARGE -> RechargeAccentColor
+                                TimeImpactType.SLEEP -> SleepAccentColor
                                 TimeImpactType.LEAK -> colors.dangerRed
                             }
                         )
@@ -373,6 +393,82 @@ fun TimeBlockAddEditSheet(
                             Text(
                                 text = "Add",
                                 color = colors.primaryAccent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Context-Aware 2-Pill Inline Toggle for Recharge / Leisure Categories
+                if (selectedImpact == TimeImpactType.RECHARGE) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceVariant)
+                            .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                            .padding(3.dp)
+                            .testTag("timeblock_recharge_intent_toggle"),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val plannedSelected = !markRechargeAsDrift
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (plannedSelected) RechargeAccentColor.copy(alpha = if (colors.isDark) 0.24f else 0.16f)
+                                    else Color.Transparent
+                                )
+                                .border(
+                                    width = if (plannedSelected) 0.8.dp else 0.dp,
+                                    color = if (plannedSelected) RechargeAccentColor else Color.Transparent,
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable {
+                                    CaliperSoundManager.playSnap(view)
+                                    CaliperHapticManager.tick(context)
+                                    markRechargeAsDrift = false
+                                }
+                                .padding(vertical = 8.dp)
+                                .testTag("timeblock_intent_planned_break"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Planned Break",
+                                color = if (plannedSelected) RechargeAccentColor else colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (!plannedSelected) colors.dangerRed.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+                                    else Color.Transparent
+                                )
+                                .border(
+                                    width = if (!plannedSelected) 0.8.dp else 0.dp,
+                                    color = if (!plannedSelected) colors.dangerRed else Color.Transparent,
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable {
+                                    CaliperSoundManager.playSnap(view)
+                                    CaliperHapticManager.tick(context)
+                                    markRechargeAsDrift = true
+                                }
+                                .padding(vertical = 8.dp)
+                                .testTag("timeblock_intent_wasted_drift"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Wasted / Distracted",
+                                color = if (!plannedSelected) colors.dangerRed else colors.textSecondary,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -700,7 +796,7 @@ fun TimeBlockAddEditSheet(
                             endMinute,
                             finalTitle,
                             selectedCategory.name,
-                            selectedImpact.key,
+                            effectiveImpact.key,
                             effectiveOvernight,
                             note.trim(),
                             editingBlock?.id ?: 0L
@@ -907,21 +1003,23 @@ private fun TimeCategoryEditorDialog(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         TimeImpactType.entries.forEach { group ->
                             val isChosen = impact == group
                             val groupColor = when (group) {
                                 TimeImpactType.PRODUCTIVE -> colors.safeGreen
                                 TimeImpactType.ESSENTIAL -> colors.warnAmber
-                                TimeImpactType.SLEEP -> Color(0xFF6366F1)
+                                TimeImpactType.RECHARGE -> RechargeAccentColor
+                                TimeImpactType.SLEEP -> SleepAccentColor
                                 TimeImpactType.LEAK -> colors.dangerRed
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (isChosen) groupColor.copy(alpha = 0.2f) else colors.surfaceVariant)
                                     .border(
@@ -935,18 +1033,11 @@ private fun TimeCategoryEditorDialog(
                                             selectedHex = FocusLogic.defaultColorHexForImpact(group)
                                         }
                                     }
-                                    .padding(vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = group.label.take(4).let {
-                                        when (group) {
-                                            TimeImpactType.PRODUCTIVE -> "Prod"
-                                            TimeImpactType.ESSENTIAL -> "Ess"
-                                            TimeImpactType.SLEEP -> "Sleep"
-                                            TimeImpactType.LEAK -> "Leak"
-                                        }
-                                    },
+                                    text = group.label,
                                     color = if (isChosen) groupColor else colors.textSecondary,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold

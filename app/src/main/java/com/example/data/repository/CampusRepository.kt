@@ -593,11 +593,14 @@ class CampusRepository(
         triggerSilentAutoBackup()
     }
 
-    // --- 24-Hour Custom Time Categories CRUD (v2.4.2) ---
+    // --- 24-Hour Custom Time Categories CRUD (v2.4.2 / v2.4.3) ---
     suspend fun ensureDefaultTimeCategoriesExist() = withContext(Dispatchers.IO) {
         val existing = db.timeCategoryDao().getAllCategoriesDirect()
         if (existing.isEmpty()) {
             db.timeCategoryDao().insertCategoriesIgnore(com.example.domain.FocusLogic.defaultTimeCategories())
+        } else if (existing.none { it.impactType.equals(com.example.domain.TimeImpactType.RECHARGE.key, ignoreCase = true) }) {
+            // Non-destructive upgrade seed for v2.4.3 Recharge / Leisure default tiles
+            db.timeCategoryDao().insertCategoriesIgnore(com.example.domain.FocusLogic.defaultRechargeCategories())
         }
     }
 
@@ -916,10 +919,12 @@ class CampusRepository(
         if (ctx != null) {
             val ds = com.example.data.DataStoreManager(ctx)
             root.put("dailyStudyGoalMinutes", ds.getDailyStudyGoalMinutesDirect())
+            root.put("dailyRechargeBudgetMinutes", ds.getDailyRechargeBudgetMinutesDirect())
             root.put("eodReminderEnabled", ds.getEodReminderEnabledDirect())
             root.put("eodReminderTime", ds.getEodReminderTimeDirect())
         } else {
             root.put("dailyStudyGoalMinutes", com.example.data.DataStoreManager.DEFAULT_DAILY_STUDY_GOAL_MINUTES)
+            root.put("dailyRechargeBudgetMinutes", com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES)
             root.put("eodReminderEnabled", com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_ENABLED)
             root.put("eodReminderTime", com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_TIME)
         }
@@ -1804,6 +1809,18 @@ class CampusRepository(
                         )
                     )
                 }
+                if (root.has("dailyRechargeBudgetMinutes") && !root.isNull("dailyRechargeBudgetMinutes")) {
+                    ds.setDailyRechargeBudgetMinutes(
+                        root.optInt(
+                            "dailyRechargeBudgetMinutes",
+                            com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES
+                        )
+                    )
+                } else {
+                    ds.setDailyRechargeBudgetMinutes(
+                        com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES
+                    )
+                }
                 if (root.has("eodReminderEnabled") && !root.isNull("eodReminderEnabled")) {
                     ds.setEodReminderEnabled(
                         root.optBoolean(
@@ -1833,6 +1850,15 @@ class CampusRepository(
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    suspend fun getDailyRechargeBudgetMinutesDirect(): Int = withContext(Dispatchers.IO) {
+        val ctx = context
+        if (ctx != null) {
+            com.example.data.DataStoreManager(ctx).getDailyRechargeBudgetMinutesDirect()
+        } else {
+            com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES
         }
     }
 

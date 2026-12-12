@@ -59,6 +59,7 @@ fun FocusScreen(
     val timeBlocks by viewModel.timeBlocks.collectAsState()
     val timeCategories by viewModel.timeCategories.collectAsState()
     val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+    val dailyRechargeBudgetMinutes by viewModel.dailyRechargeBudgetMinutes.collectAsState()
     val is24HourFormat by viewModel.is24HourFormat.collectAsState()
 
     var showUnifiedAddSheet by remember { mutableStateOf(false) }
@@ -233,9 +234,13 @@ fun FocusScreen(
                         habits = habits,
                         habitLogs = habitLogs,
                         dailyStudyGoalMinutes = dailyStudyGoalMinutes,
+                        dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes,
                         use24HourFormat = is24HourFormat,
                         onUpdateDailyStudyGoal = { minutes ->
                             viewModel.setDailyStudyGoalMinutes(minutes)
+                        },
+                        onUpdateDailyRechargeBudget = { minutes ->
+                            viewModel.setDailyRechargeBudgetMinutes(minutes)
                         },
                         onSaveTimeBlock = { date, startMin, endMin, title, categoryName, impactType, isOvernight, note, existingId ->
                             viewModel.saveTimeBlock(

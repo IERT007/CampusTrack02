@@ -554,6 +554,7 @@ fun DailyTimePulseBar(
             studyColor = colors.safeGreen,
             skillsColor = colors.safeGreen,
             roomColor = com.example.ui.screens.focus.EssentialAccentColor,
+            rechargeColor = com.example.ui.screens.focus.RechargeAccentColor,
             sleepColor = com.example.ui.screens.focus.SleepAccentColor,
             leakColor = colors.dangerRed,
             barHeight = 6.dp
@@ -563,10 +564,11 @@ fun DailyTimePulseBar(
             "No time logged yet — tap + Log to audit today's 24 hours"
         } else {
             val parts = buildList {
-                if (summary.productiveMinutes > 0) add("Prod ${FocusLogic.formatHoursDecimal(summary.productiveMinutes)}")
+                if (summary.productiveMinutes > 0) add("Core ${FocusLogic.formatHoursDecimal(summary.productiveMinutes)}")
                 if (summary.effectiveEssentialMinutes > 0) add("Ess ${FocusLogic.formatHoursDecimal(summary.effectiveEssentialMinutes)}")
+                if (summary.normalRechargeMinutes > 0) add("Rech ${FocusLogic.formatHoursDecimal(summary.normalRechargeMinutes)}")
                 if (summary.sleepMinutes > 0) add("Sleep ${FocusLogic.formatHoursDecimal(summary.sleepMinutes)}")
-                if (summary.leakMinutes > 0) add("Leak ${FocusLogic.formatHoursDecimal(summary.leakMinutes)}")
+                if (summary.totalDriftMinutes > 0) add("Drift ${FocusLogic.formatHoursDecimal(summary.totalDriftMinutes)}")
             }
             parts.joinToString(" • ")
         }
@@ -585,11 +587,11 @@ fun DailyTimePulseBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            val ratio = summary.productiveRatioPercent
+            val ratio = summary.focusBalancePercent
             if (ratio != null) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "$ratio% Prod",
+                    text = "$ratio% Bal",
                     color = when {
                         ratio >= 65 -> colors.safeGreen
                         ratio >= 40 -> colors.warnAmber

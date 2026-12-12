@@ -239,14 +239,14 @@ CRITICAL BEHAVIOR RULES:
      * `get_today_schedule`: params `{"date":"$todayStr"}` (optional date YYYY-MM-DD)
      * `get_attendance_summary`: params `{}` (returns all subject percentages, safe bunk margins, and classes needed for 75%)
      * `get_habits_and_todos`: params `{"date":"$todayStr"}`
-     * `get_time_audit`: params `{"days":7}` (1 for today, 7 for weekly audit; returns 24h breakdown of productive, essential, sleep, leak, untracked minutes, discretionary productive %, and per-category breakdown)
+     * `get_time_audit`: params `{"days":7}` (1 for today, 7 for weekly audit; returns 4-tier 24h breakdown: Core/Growth, Essential/Routine, Normal Recharge within budget, Sleep, Unplanned Drift + Overflow, Untracked minutes, Focus Balance %, and per-category breakdown)
      * `get_upcoming_exams`: params `{}`
    - Supported WRITE actions:
      * `mark_today_attendance`: params `{"scope":"single"|"all","subjectQuery":"code or name if single","status":"attended"|"bunked"|"cancelled_by_faculty"|"college_off","date":"$todayStr"}`
      * `add_todo`: params `{"title":"...","date":"$todayStr","time":"18:30 (optional HH:mm)","subjectCode":"optional","category":"STUDY|COLLEGE|ROOM|HEALTH|GENERAL"}`
      * `add_habit`: params `{"title":"...","daysOfWeek":"1,2,3,4,5,6,7","isAlternateDay":false,"category":"STUDY|COLLEGE|ROOM|HEALTH|GENERAL"}`
      * `toggle_habit_today`: params `{"habitQuery":"habit title","completed":true}`
-     * `log_time_block`: params `{"date":"$todayStr","startMinute":1380,"endMinute":420,"durationMinutes":60,"title":"short activity description","categoryName":"Self-Study|Skills|Workout|Cooking|Meals / Lunch|Commute|Room|Market / Outing|Friends / Family|Night Sleep|Afternoon Nap|Timepass|<custom>","impactType":"PRODUCTIVE|ESSENTIAL|SLEEP|LEAK","isOvernight":false,"note":"optional 1-line note"}` (match an Active Time Category when applicable; for overnight sleep crossing midnight set `isOvernight`:true with `startMinute > endMinute` anchored to wake-up `date`; if user omits exact clock times, omit startMinute/endMinute and pass durationMinutes so the app ends at current IST time)
+     * `log_time_block`: params `{"date":"$todayStr","startMinute":1380,"endMinute":420,"durationMinutes":60,"title":"short activity description","categoryName":"Self-Study|Skills|Workout|Cooking|Meals / Lunch|Commute|Room|Market / Outing|Friends / Family|Night Sleep|Afternoon Nap|YouTube / Media|Walk / Relax|Entertainment|Timepass|<custom>","impactType":"PRODUCTIVE|ESSENTIAL|RECHARGE|SLEEP|LEAK","isOvernight":false,"note":"optional 1-line note"}` (match an Active Time Category when applicable; use RECHARGE for planned leisure/breaks and LEAK for wasted/distracted drift; for overnight sleep crossing midnight set `isOvernight`:true with `startMinute > endMinute` anchored to wake-up `date`; if user omits exact clock times, omit startMinute/endMinute and pass durationMinutes so the app ends at current IST time)
      * `save_memory`: params `{"category":"PREFERENCE|GOAL|ROUTINE|ACADEMIC","content":"short clear fact"}` (use when user asks you to remember a preference, goal, routine, or academic detail)
      * `delete_memory`: params `{"id":0,"keyword":"..."}` (triggers user confirmation before deleting)
 """.trimIndent()
@@ -420,10 +420,15 @@ CRITICAL BEHAVIOR RULES:
                 var totalSkillsMins = 0
                 var totalProductiveMins = 0
                 var totalEssentialMins = 0
+                var totalNormalRechargeMins = 0
+                var totalRawRechargeMins = 0
+                var totalOverflowDriftMins = 0
+                var totalDirectDriftMins = 0
                 var totalSleepMins = 0
                 var totalNightSleepMins = 0
-                var totalLeakMins = 0
+                var totalDriftMins = 0
                 val byCategoryMap = linkedMapOf<String, Int>()
+                val rechargeBudgetMins = repository.getDailyRechargeBudgetMinutesDirect()
 
                 for (offset in 0 until days) {
                     val dStr = startDate.plusDays(offset.toLong()).toString()
@@ -433,30 +438,35 @@ CRITICAL BEHAVIOR RULES:
                         regularSlots = semSlots,
                         extraSlots = semExtras,
                         overrides = semOverrides,
-                        timeBlocks = rangeBlocks
+                        timeBlocks = rangeBlocks,
+                        dailyRechargeBudgetMinutes = rechargeBudgetMins
                     )
                     totalCollegeMins += daySummary.collegeMinutes
                     totalSelfStudyMins += daySummary.selfStudyMinutes
                     totalSkillsMins += daySummary.skillsMinutes
                     totalProductiveMins += daySummary.productiveMinutes
                     totalEssentialMins += daySummary.effectiveEssentialMinutes
+                    totalNormalRechargeMins += daySummary.normalRechargeMinutes
+                    totalRawRechargeMins += daySummary.rawRechargeMinutes
+                    totalOverflowDriftMins += daySummary.overflowDriftMinutes
+                    totalDirectDriftMins += daySummary.directDriftMinutes
                     totalSleepMins += daySummary.sleepMinutes
                     totalNightSleepMins += daySummary.nightSleepMinutes
-                    totalLeakMins += daySummary.leakMinutes
+                    totalDriftMins += daySummary.totalDriftMinutes
                     daySummary.tileBreakdown.forEach { (catName, mins) ->
                         byCategoryMap[catName] = (byCategoryMap[catName] ?: 0) + mins
                     }
                 }
 
-                val totalLoggedMins = totalProductiveMins + totalEssentialMins + totalSleepMins + totalLeakMins
+                val totalLoggedMins = totalProductiveMins + totalEssentialMins + totalNormalRechargeMins + totalSleepMins + totalDriftMins
                 val totalUntrackedMins = (days * 1440 - totalLoggedMins).coerceAtLeast(0)
-                val discretionaryTotal = totalProductiveMins + totalLeakMins
-                val productivePct = if (discretionaryTotal > 0) {
+                val discretionaryTotal = totalProductiveMins + totalDriftMins
+                val focusBalancePct = if (discretionaryTotal > 0) {
                     ((totalProductiveMins * 100.0) / discretionaryTotal).toInt().coerceIn(0, 100)
                 } else {
                     null
                 }
-                val isRoutineOnly = discretionaryTotal == 0 && (totalEssentialMins > 0 || totalSleepMins > 0)
+                val isRoutineOnly = discretionaryTotal == 0 && (totalEssentialMins > 0 || totalSleepMins > 0 || totalNormalRechargeMins > 0)
 
                 val byCategoryObj = JSONObject()
                 byCategoryMap.entries
@@ -467,21 +477,30 @@ CRITICAL BEHAVIOR RULES:
                     put("rangeDays", days)
                     put("startDate", startDate.toString())
                     put("endDate", today.toString())
+                    put("dailyRechargeBudgetMinutes", rechargeBudgetMins)
                     put("totalLoggedMinutes", totalLoggedMins)
                     put("untrackedMinutes", totalUntrackedMins)
                     put("collegeMinutes", totalCollegeMins)
+                    put("coreGrowthMinutes", totalProductiveMins)
                     put("productiveMinutes", totalProductiveMins)
                     put("essentialMinutes", totalEssentialMins)
+                    put("normalRechargeMinutes", totalNormalRechargeMins)
+                    put("rawRechargeMinutes", totalRawRechargeMins)
+                    put("overflowDriftMinutes", totalOverflowDriftMins)
+                    put("directDriftMinutes", totalDirectDriftMins)
+                    put("totalDriftMinutes", totalDriftMins)
                     put("sleepMinutes", totalSleepMins)
                     put("nightSleepMinutes", totalNightSleepMins)
-                    put("leakMinutes", totalLeakMins)
+                    put("leakMinutes", totalDriftMins)
                     put("selfStudyMinutes", totalSelfStudyMins)
                     put("skillsMinutes", totalSkillsMins)
                     put("roomMinutes", totalEssentialMins)
-                    put("timepassMinutes", totalLeakMins)
-                    if (productivePct != null) {
-                        put("productivePercent", productivePct)
+                    put("timepassMinutes", totalDriftMins)
+                    if (focusBalancePct != null) {
+                        put("focusBalancePercent", focusBalancePct)
+                        put("productivePercent", focusBalancePct)
                     } else {
+                        put("focusBalancePercent", JSONObject.NULL)
                         put("productivePercent", JSONObject.NULL)
                     }
                     put("isRoutineOnly", isRoutineOnly)
@@ -771,6 +790,7 @@ CRITICAL BEHAVIOR RULES:
             rawBucket == "ROOM" -> "Room"
             rawBucket == "TIMEPASS" -> "Timepass"
             rawImpactType.equals(TimeImpactType.SLEEP.key, ignoreCase = true) -> "Night Sleep"
+            rawImpactType.equals(TimeImpactType.RECHARGE.key, ignoreCase = true) -> "YouTube / Media"
             rawImpactType.equals(TimeImpactType.ESSENTIAL.key, ignoreCase = true) -> "Room"
             rawImpactType.equals(TimeImpactType.LEAK.key, ignoreCase = true) -> "Timepass"
             else -> "Self-Study"
@@ -785,10 +805,13 @@ CRITICAL BEHAVIOR RULES:
             ?: run {
                 val lower = fallbackCategoryName.lowercase()
                 when {
-                    rawBucket == "TIMEPASS" || lower.contains("timepass") || lower.contains("reel") || lower.contains("scroll") ->
+                    rawBucket == "TIMEPASS" || lower.contains("timepass") || lower.contains("reel") || lower.contains("scroll") || lower.contains("waste") || lower.contains("drift") ->
                         TimeImpactType.LEAK
                     lower.contains("sleep") || lower.contains("nap") ->
                         TimeImpactType.SLEEP
+                    lower.contains("youtube") || lower.contains("media") || lower.contains("walk") || lower.contains("relax") ||
+                        lower.contains("entertainment") || lower.contains("movie") || lower.contains("series") || lower.contains("music") || lower.contains("podcast") ->
+                        TimeImpactType.RECHARGE
                     rawBucket == "ROOM" || lower.contains("cook") || lower.contains("meal") || lower.contains("lunch") ||
                         lower.contains("dinner") || lower.contains("breakfast") || lower.contains("commute") ||
                         lower.contains("market") || lower.contains("room") || lower.contains("friend") || lower.contains("family") ->

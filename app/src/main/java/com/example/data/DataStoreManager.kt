@@ -33,6 +33,7 @@ class DataStoreManager(private val context: Context) {
 
         // v2.3.0 Daily Study Goal & End-of-Day Check-In Preferences
         val KEY_DAILY_STUDY_GOAL_MINUTES = intPreferencesKey("key_daily_study_goal_minutes")
+        val KEY_DAILY_RECHARGE_BUDGET_MINUTES = intPreferencesKey("key_daily_recharge_budget_minutes")
         val KEY_EOD_REMINDER_ENABLED = booleanPreferencesKey("key_eod_reminder_enabled")
         val KEY_EOD_REMINDER_TIME = stringPreferencesKey("key_eod_reminder_time")
 
@@ -54,6 +55,7 @@ class DataStoreManager(private val context: Context) {
         const val DEFAULT_THEME_PRESET = "obsidian_ice"
         const val DEFAULT_THEME_MODE = "dark"
         const val DEFAULT_DAILY_STUDY_GOAL_MINUTES = 180 // 3.0 hours
+        const val DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES = 120 // 2.0 hours
         const val DEFAULT_EOD_REMINDER_ENABLED = true
         const val DEFAULT_EOD_REMINDER_TIME = "22:00"
         const val DEFAULT_ASSISTANT_PERSONA = "JARVIS"
@@ -77,6 +79,10 @@ class DataStoreManager(private val context: Context) {
 
     val dailyStudyGoalMinutesFlow: Flow<Int> = context.dataStore.data.map { preferences ->
         (preferences[KEY_DAILY_STUDY_GOAL_MINUTES] ?: DEFAULT_DAILY_STUDY_GOAL_MINUTES).coerceIn(60, 480)
+    }
+
+    val dailyRechargeBudgetMinutesFlow: Flow<Int> = context.dataStore.data.map { preferences ->
+        (preferences[KEY_DAILY_RECHARGE_BUDGET_MINUTES] ?: DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES).coerceIn(30, 240)
     }
 
     val eodReminderEnabledFlow: Flow<Boolean> = context.dataStore.data.map { preferences ->
@@ -122,6 +128,8 @@ class DataStoreManager(private val context: Context) {
 
     suspend fun getDailyStudyGoalMinutesDirect(): Int = dailyStudyGoalMinutesFlow.first()
 
+    suspend fun getDailyRechargeBudgetMinutesDirect(): Int = dailyRechargeBudgetMinutesFlow.first()
+
     suspend fun getEodReminderEnabledDirect(): Boolean = eodReminderEnabledFlow.first()
 
     suspend fun getEodReminderTimeDirect(): String = eodReminderTimeFlow.first()
@@ -163,6 +171,13 @@ class DataStoreManager(private val context: Context) {
         val clamped = ((minutes.coerceIn(60, 480) + 15) / 30) * 30
         context.dataStore.edit { preferences ->
             preferences[KEY_DAILY_STUDY_GOAL_MINUTES] = clamped.coerceIn(60, 480)
+        }
+    }
+
+    suspend fun setDailyRechargeBudgetMinutes(minutes: Int) {
+        val clamped = ((minutes.coerceIn(30, 240) + 15) / 30) * 30
+        context.dataStore.edit { preferences ->
+            preferences[KEY_DAILY_RECHARGE_BUDGET_MINUTES] = clamped.coerceIn(30, 240)
         }
     }
 

@@ -40,13 +40,51 @@ class JarvisLlmClient {
     suspend fun completeWithFallback(
         vault: JarvisVaultState,
         systemPrompt: String,
-        messages: List<JarvisLlmMessage>
+        messages: List<JarvisLlmMessage>,
+        temperature: Double = 0.4,
+        maxTokens: Int = 900,
+        forcedProvider: JarvisProvider? = null
     ): JarvisLlmResult = withContext(Dispatchers.IO) {
+        if (forcedProvider != null) {
+            val forcedConfig = vault.providers[forcedProvider]
+            if (forcedConfig == null || !forcedConfig.hasKey) {
+                return@withContext JarvisLlmResult(
+                    success = false,
+                    content = "",
+                    usedProvider = forcedProvider,
+                    errorMessage = "${forcedProvider.displayName} API key is not configured in Jarvis API Vault."
+                )
+            }
+            val attempt = callSingleProvider(
+                config = forcedConfig,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                temperature = temperature,
+                maxTokens = maxTokens
+            )
+            return@withContext if (attempt.success && attempt.content.isNotBlank()) {
+                attempt.copy(usedProvider = forcedConfig.provider, wasFallback = false)
+            } else {
+                attempt.copy(
+                    success = false,
+                    usedProvider = forcedConfig.provider,
+                    errorMessage = attempt.errorMessage ?: "${forcedProvider.displayName} failed"
+                )
+            }
+        }
+
         val primary = vault.primaryProvider
         val orderedProviders = buildList {
             vault.providers[primary]?.let { add(it) }
             if (vault.autoFallbackEnabled) {
-                JarvisProvider.entries
+                // Sequential fallback order: Gemini -> NVIDIA -> OpenRouter -> DeepSeek
+                val fallbackOrder = listOf(
+                    JarvisProvider.GEMINI,
+                    JarvisProvider.NVIDIA_NIM,
+                    JarvisProvider.OPENROUTER,
+                    JarvisProvider.DEEPSEEK
+                )
+                fallbackOrder
                     .filter { it != primary }
                     .mapNotNull { vault.providers[it] }
                     .forEach { add(it) }
@@ -65,7 +103,13 @@ class JarvisLlmClient {
         val failures = mutableListOf<String>()
         for ((index, config) in candidates.withIndex()) {
             val isFallbackAttempt = (config.provider != primary) || index > 0
-            val attempt = callSingleProvider(config, systemPrompt, messages)
+            val attempt = callSingleProvider(
+                config = config,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                temperature = temperature,
+                maxTokens = maxTokens
+            )
             if (attempt.success && attempt.content.isNotBlank()) {
                 return@withContext attempt.copy(
                     usedProvider = config.provider,
@@ -87,16 +131,20 @@ class JarvisLlmClient {
     private fun callSingleProvider(
         config: ProviderConfig,
         systemPrompt: String,
-        messages: List<JarvisLlmMessage>
+        messages: List<JarvisLlmMessage>,
+        temperature: Double = 0.4,
+        maxTokens: Int = 900
     ): JarvisLlmResult {
         return try {
             when (config.provider) {
-                JarvisProvider.GEMINI -> callGemini(config, systemPrompt, messages)
+                JarvisProvider.GEMINI -> callGemini(config, systemPrompt, messages, temperature, maxTokens)
                 JarvisProvider.OPENROUTER -> callOpenAiCompatible(
                     url = "https://openrouter.ai/api/v1/chat/completions",
                     config = config,
                     systemPrompt = systemPrompt,
                     messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens,
                     extraHeaders = mapOf(
                         "HTTP-Referer" to "https://caliper.local",
                         "X-Title" to "Caliper Jarvis"
@@ -106,13 +154,17 @@ class JarvisLlmClient {
                     url = "https://integrate.api.nvidia.com/v1/chat/completions",
                     config = config,
                     systemPrompt = systemPrompt,
-                    messages = messages
+                    messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens
                 )
                 JarvisProvider.DEEPSEEK -> callOpenAiCompatible(
                     url = "https://api.deepseek.com/v1/chat/completions",
                     config = config,
                     systemPrompt = systemPrompt,
-                    messages = messages
+                    messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens
                 )
             }
         } catch (e: Exception) {
@@ -128,7 +180,9 @@ class JarvisLlmClient {
     private fun callGemini(
         config: ProviderConfig,
         systemPrompt: String,
-        messages: List<JarvisLlmMessage>
+        messages: List<JarvisLlmMessage>,
+        temperature: Double = 0.4,
+        maxTokens: Int = 900
     ): JarvisLlmResult {
         val encodedModel = URLEncoder.encode(config.effectiveModel, "UTF-8")
         val encodedKey = URLEncoder.encode(config.apiKey.trim(), "UTF-8")
@@ -149,8 +203,8 @@ class JarvisLlmClient {
             }
             put("contents", contentsArr)
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.4)
-                put("maxOutputTokens", 900)
+                put("temperature", temperature)
+                put("maxOutputTokens", maxTokens)
             })
         }
 
@@ -193,6 +247,8 @@ class JarvisLlmClient {
         config: ProviderConfig,
         systemPrompt: String,
         messages: List<JarvisLlmMessage>,
+        temperature: Double = 0.4,
+        maxTokens: Int = 900,
         extraHeaders: Map<String, String> = emptyMap()
     ): JarvisLlmResult {
         val msgArray = JSONArray().apply {
@@ -209,8 +265,8 @@ class JarvisLlmClient {
         val body = JSONObject().apply {
             put("model", config.effectiveModel)
             put("messages", msgArray)
-            put("temperature", 0.4)
-            put("max_tokens", 900)
+            put("temperature", temperature)
+            put("max_tokens", maxTokens)
         }
 
         val headers = buildMap {

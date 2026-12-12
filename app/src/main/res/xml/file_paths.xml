@@ -3,4 +3,7 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <cache-path
+        name="caliper_reports"
+        path="reports/" />
 </paths>

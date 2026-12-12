@@ -120,9 +120,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
-    // --- v2.3.0 Daily Study Goal & End-of-Day Check-In StateFlows ---
+    // --- v2.3.0 / v2.4.3 Daily Study Goal, Daily Recharge Budget & End-of-Day Check-In StateFlows ---
     val dailyStudyGoalMinutes: StateFlow<Int> = dataStoreManager.dailyStudyGoalMinutesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DataStoreManager.DEFAULT_DAILY_STUDY_GOAL_MINUTES)
+
+    val dailyRechargeBudgetMinutes: StateFlow<Int> = dataStoreManager.dailyRechargeBudgetMinutesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES)
 
     val eodReminderEnabled: StateFlow<Boolean> = dataStoreManager.eodReminderEnabledFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DataStoreManager.DEFAULT_EOD_REMINDER_ENABLED)
@@ -335,8 +338,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val selectedDateTimeSummary: StateFlow<com.example.domain.DailyTimeSummary> = combine(
         combine(selectedDate, logs, slots) { d, l, s -> Triple(d, l, s) },
-        combine(extraSlots, rescheduleOverrides, timeBlocks) { e, o, tb -> Triple(e, o, tb) }
-    ) { first, second ->
+        combine(extraSlots, rescheduleOverrides, timeBlocks) { e, o, tb -> Triple(e, o, tb) },
+        dailyRechargeBudgetMinutes
+    ) { first, second, rechargeBudget ->
         val (dateStr, logList, slotList) = first
         val (extraList, overrideList, blockList) = second
         com.example.domain.FocusLogic.buildDailyTimeSummaryFromBlocks(
@@ -345,7 +349,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             regularSlots = slotList,
             extraSlots = extraList,
             overrides = overrideList,
-            timeBlocks = blockList
+            timeBlocks = blockList,
+            dailyRechargeBudgetMinutes = rechargeBudget
         )
     }.stateIn(
         viewModelScope,
@@ -2061,11 +2066,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- v2.3.0 Daily Study Goal & End-of-Day Check-In Controls ---
+    // --- v2.3.0 / v2.4.3 Daily Study Goal, Daily Recharge Budget & End-of-Day Check-In Controls ---
     fun setDailyStudyGoalMinutes(minutes: Int) {
         val stepped = ((minutes.coerceIn(60, 480) + 15) / 30) * 30
         viewModelScope.launch {
             dataStoreManager.setDailyStudyGoalMinutes(stepped)
+            repository.triggerSilentAutoBackup()
+            com.example.audio.CaliperSoundManager.playSnap()
+            com.example.audio.CaliperHapticManager.tick(getApplication())
+        }
+    }
+
+    fun setDailyRechargeBudgetMinutes(minutes: Int) {
+        val stepped = ((minutes.coerceIn(30, 240) + 15) / 30) * 30
+        viewModelScope.launch {
+            dataStoreManager.setDailyRechargeBudgetMinutes(stepped)
             repository.triggerSilentAutoBackup()
             com.example.audio.CaliperSoundManager.playSnap()
             com.example.audio.CaliperHapticManager.tick(getApplication())
@@ -2340,6 +2355,204 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             com.example.audio.CaliperSoundManager.playThud()
             com.example.audio.CaliperHapticManager.tick(getApplication())
         }
+    }
+
+    // --- v2.4.3 Deep Scientific AI Audit Engine & Report Snapshot Builder ---
+    private val _aiDeepAuditState = MutableStateFlow(AiDeepAuditState())
+    val aiDeepAuditState: StateFlow<AiDeepAuditState> = _aiDeepAuditState.asStateFlow()
+
+    fun setAiDeepAuditRange(range: com.example.domain.AuditRangeOption) {
+        _aiDeepAuditState.value = _aiDeepAuditState.value.copy(selectedRange = range)
+    }
+
+    fun buildAuditSnapshotForWindow(
+        periodLabel: String,
+        startDate: LocalDate,
+        endDate: LocalDate
+    ): com.example.domain.AggregatedAuditSnapshot {
+        return com.example.domain.AuditAggregator.buildForDateWindow(
+            periodLabel = periodLabel,
+            startDate = startDate,
+            endDate = endDate,
+            globalSummary = globalSummary.value,
+            subjectStats = subjectStats.value,
+            logs = logs.value,
+            regularSlots = slots.value,
+            extraSlots = extraSlots.value,
+            overrides = rescheduleOverrides.value,
+            subjects = subjects.value,
+            exams = exams.value,
+            timeBlocks = timeBlocks.value,
+            habits = habits.value,
+            habitLogs = habitLogs.value,
+            todoTasks = todoTasks.value,
+            dailyStudyGoalMinutes = dailyStudyGoalMinutes.value,
+            dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes.value,
+            use24HourFormat = is24HourFormat.value
+        )
+    }
+
+    fun runAiDeepAudit(
+        range: com.example.domain.AuditRangeOption = _aiDeepAuditState.value.selectedRange,
+        forcedProvider: JarvisProvider? = null
+    ) {
+        if (_aiDeepAuditState.value.isLoading) return
+        val vault = jarvisVaultStore.currentState()
+        if (!vault.hasAnyConfiguredProvider) {
+            _aiDeepAuditState.value = _aiDeepAuditState.value.copy(
+                selectedRange = range,
+                isLoading = false,
+                errorMessage = "No AI provider key configured. Add a Gemini, NVIDIA, OpenRouter, or DeepSeek key in Settings → Jarvis API Vault."
+            )
+            return
+        }
+
+        _aiDeepAuditState.value = _aiDeepAuditState.value.copy(
+            selectedRange = range,
+            isLoading = true,
+            errorMessage = null
+        )
+
+        viewModelScope.launch {
+            try {
+                val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    com.example.domain.AuditAggregator.buildForPresetRange(
+                        range = range,
+                        today = LocalDate.now(),
+                        globalSummary = globalSummary.value,
+                        subjectStats = subjectStats.value,
+                        logs = logs.value,
+                        regularSlots = slots.value,
+                        extraSlots = extraSlots.value,
+                        overrides = rescheduleOverrides.value,
+                        subjects = subjects.value,
+                        exams = exams.value,
+                        timeBlocks = timeBlocks.value,
+                        habits = habits.value,
+                        habitLogs = habitLogs.value,
+                        todoTasks = todoTasks.value,
+                        dailyStudyGoalMinutes = dailyStudyGoalMinutes.value,
+                        dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes.value,
+                        use24HourFormat = is24HourFormat.value
+                    )
+                }
+
+                val compactJson = com.example.domain.AuditAggregator.toCompactJson(snapshot)
+                val persona = assistantPersona.value
+                val systemPrompt = buildDeepAuditSystemPrompt(persona)
+                val userMessage = buildString {
+                    append("Run a verified scientific life & academic audit strictly from this pre-computed Caliper JSON snapshot.\n")
+                    append("Do NOT perform mental math or invent any data outside this JSON.\n\n")
+                    append(compactJson)
+                }
+
+                val llmResult = jarvisLlmClient.completeWithFallback(
+                    vault = vault,
+                    systemPrompt = systemPrompt,
+                    messages = listOf(JarvisLlmMessage(role = "user", content = userMessage)),
+                    temperature = 0.2,
+                    maxTokens = 1100,
+                    forcedProvider = forcedProvider
+                )
+
+                if (llmResult.success && llmResult.content.isNotBlank()) {
+                    val nowLabel = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
+                        .format(DateTimeFormatter.ofPattern("dd MMM, hh:mm a", java.util.Locale.ENGLISH)) + " IST"
+                    val badge = llmResult.usedProvider?.let { prov ->
+                        if (llmResult.wasFallback) "Fallback: ${prov.displayName}" else "Analyzed by ${prov.displayName}"
+                    }
+                    val sampleLine = "${snapshot.daysWithTimeLogs}/${snapshot.rangeDays} logged days • " +
+                        "Balance ${snapshot.focusBalancePercent?.let { "$it%" } ?: "--%"} • " +
+                        "Attendance ${String.format(java.util.Locale.ENGLISH, "%.1f", snapshot.overallAttendancePercent)}%"
+
+                    _aiDeepAuditState.value = AiDeepAuditState(
+                        selectedRange = range,
+                        isLoading = false,
+                        reportText = llmResult.content.trim(),
+                        providerBadge = badge,
+                        usedProvider = llmResult.usedProvider,
+                        wasFallback = llmResult.wasFallback,
+                        errorMessage = null,
+                        generatedAtLabel = nowLabel,
+                        periodLabel = snapshot.periodLabel,
+                        sampleMetaLine = sampleLine,
+                        snapshotJson = compactJson
+                    )
+                    com.example.audio.CaliperSoundManager.playSuccess()
+                    com.example.audio.CaliperHapticManager.successClick(getApplication())
+                } else {
+                    _aiDeepAuditState.value = _aiDeepAuditState.value.copy(
+                        selectedRange = range,
+                        isLoading = false,
+                        errorMessage = llmResult.errorMessage ?: "AI Audit failed. Check your API key or network."
+                    )
+                    com.example.audio.CaliperSoundManager.playThud()
+                }
+            } catch (e: Exception) {
+                _aiDeepAuditState.value = _aiDeepAuditState.value.copy(
+                    selectedRange = range,
+                    isLoading = false,
+                    errorMessage = e.localizedMessage ?: "Unexpected error while running AI Audit."
+                )
+                com.example.audio.CaliperSoundManager.playThud()
+            }
+        }
+    }
+
+    /**
+     * Loads the latest AI Deep Audit summary directly into the Jarvis/Friday chat history
+     * so the user can immediately ask follow-up questions with full verified context.
+     */
+    fun primeJarvisWithAuditDiscussion() {
+        val state = _aiDeepAuditState.value
+        val report = state.reportText ?: return
+        val persona = assistantPersona.value
+        val period = state.periodLabel ?: state.selectedRange.label
+
+        val briefingText = buildString {
+            append("I've loaded your latest AI Deep Audit ($period).\n\n")
+            append(report)
+            append("\n\nAsk me anything about these numbers — we can adjust your study plan, recharge budget, or tackle any risky subject together.")
+        }
+
+        val lastMsg = _jarvisMessages.value.lastOrNull()
+        if (lastMsg == null || !lastMsg.text.contains(report.take(40))) {
+            _jarvisMessages.value = _jarvisMessages.value + JarvisChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = briefingText,
+                providerBadge = state.providerBadge ?: persona.displayName
+            )
+        }
+        com.example.audio.CaliperSoundManager.playSnap()
+        com.example.audio.CaliperHapticManager.tick(getApplication())
+    }
+
+    private fun buildDeepAuditSystemPrompt(persona: AssistantPersona): String {
+        return """
+You are ${persona.displayName}, a calm, rigorous, scientific academic & personal-routine analyst for an IERT Prayagraj engineering student using Caliper.
+
+STRICT ANTI-HALLUCINATION & ACCURACY RULES:
+1. ZERO-MATH RULE: Every number, average, percentage, and correlation is ALREADY pre-computed in the user's JSON snapshot. Cite ONLY exact numbers present in the JSON. NEVER calculate new percentages, averages, or totals yourself.
+2. SAMPLE-SIZE HONESTY: Always look at sample.days_with_time_logs and sample.range_days. If days_with_time_logs < 3 (or correlations.status is insufficient_data), explicitly state that the sample is too small for trend/correlation claims and stick strictly to what was logged.
+3. NON-GUILT 4-TIER PHILOSOPHY:
+   - Essential / Routine (cooking, meals, commute, chores) is healthy baseline living — NEVER criticize it as wasted time.
+   - Sleep / Rest is essential recovery — flag only if avg_sleep_hrs_per_logged_night is clearly low (< 6.5h).
+   - Recharge / Leisure WITHIN daily_recharge_budget_hrs is healthy decompression — NEVER guilt-trip normal recharge! Only flag recharge_overflow_drift_hrs (when recharge exceeds the daily budget) or direct_drift_hrs (unplanned distraction/doomscrolling).
+4. NO GENERIC ADVICE: Every insight must cite a specific subject code, category, habit name, or 2-hour drift window from the JSON. Do not invent activities or subjects not in the JSON.
+5. CONCISE, STRUCTURED OUTPUT: Reply cleanly in natural clear English (light Hinglish is fine if natural, keep it crisp and scannable). Use EXACTLY these 3 numbered section headers:
+
+1) Verified Observations
+- 3 to 4 tight bullets citing exact logged numbers (sample size, attendance %, 4-tier time balance, sleep, strongest/weakest habit).
+
+2) Primary Risks & Bottlenecks
+- 2 to 3 tight bullets identifying concrete risks (any subject < 75%, recharge overflow or peak 2-hour drift window, uncovered cancelled classes, overdue tasks, or low sleep if logged). If everything is healthy, say so honestly.
+
+3) Next 3 Testable Fixes
+- Exactly 3 concrete, measurable micro-experiments the student can test over the next 2–7 days (e.g., capping drift during the exact peak drift window, protecting sleep, or attending the exact classes needed for a subject).
+
+Do NOT wrap your response in JSON. Do NOT add a long intro or outro.
+        """.trimIndent()
     }
 
     override fun onCleared() {

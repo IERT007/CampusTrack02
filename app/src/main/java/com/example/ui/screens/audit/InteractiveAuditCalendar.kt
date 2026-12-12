@@ -398,6 +398,7 @@ fun MonthGrid(
     val extraSlots by viewModel.extraSlots.collectAsState()
     val overrides by viewModel.rescheduleOverrides.collectAsState()
     val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+    val dailyRechargeBudgetMinutes by viewModel.dailyRechargeBudgetMinutes.collectAsState()
 
     val examDates = remember(exams) { exams.map { it.date }.toSet() }
     val today = remember { LocalDate.now() }
@@ -488,7 +489,8 @@ fun MonthGrid(
                                     regularSlots = regularSlots,
                                     extraSlots = extraSlots,
                                     overrides = overrides,
-                                    timeBlocks = timeBlocks
+                                    timeBlocks = timeBlocks,
+                                    dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes
                                 )
                                 val timeState = FocusLogic.evaluateDayTimeLayerState(
                                     summary = summary,

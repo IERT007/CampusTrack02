@@ -185,3 +185,18 @@ data class ProviderTestStatus(
     val success: Boolean? = null,
     val message: String = ""
 )
+
+data class AiDeepAuditState(
+    val selectedRange: com.example.domain.AuditRangeOption = com.example.domain.AuditRangeOption.LAST_7_DAYS,
+    val isLoading: Boolean = false,
+    val reportText: String? = null,
+    val providerBadge: String? = null,
+    val usedProvider: JarvisProvider? = null,
+    val wasFallback: Boolean = false,
+    val errorMessage: String? = null,
+    val generatedAtLabel: String? = null,
+    val periodLabel: String? = null,
+    val sampleMetaLine: String? = null,
+    val snapshotJson: String? = null
+)
+

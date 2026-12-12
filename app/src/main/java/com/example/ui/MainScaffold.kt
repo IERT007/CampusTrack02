@@ -196,6 +196,9 @@ fun MainScaffold(
                                 onOpenFocusTodo = {
                                     activeFocusSubTab = FocusSubTab.TODO
                                     currentTab = AppTab.FOCUS
+                                },
+                                onOpenAssistant = {
+                                    showJarvisSheet = true
                                 }
                             )
                         }

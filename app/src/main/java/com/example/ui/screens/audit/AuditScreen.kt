@@ -61,6 +61,7 @@ fun AuditScreen(
     viewModel: MainViewModel,
     onNavigateToDate: (String) -> Unit,
     onOpenFocusTodo: () -> Unit = {},
+    onOpenAssistant: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -85,6 +86,10 @@ fun AuditScreen(
     val timeBlocks by viewModel.timeBlocks.collectAsState()
     val timeCategories by viewModel.timeCategories.collectAsState()
     val dailyStudyGoalMinutes by viewModel.dailyStudyGoalMinutes.collectAsState()
+    val dailyRechargeBudgetMinutes by viewModel.dailyRechargeBudgetMinutes.collectAsState()
+    val aiDeepAuditState by viewModel.aiDeepAuditState.collectAsState()
+    val jarvisVaultState by viewModel.jarvisVaultState.collectAsState()
+    val assistantPersona by viewModel.assistantPersona.collectAsState()
     val is24HourFormat by viewModel.is24HourFormat.collectAsState()
     val semesterStartDate by viewModel.semesterStartDate.collectAsState()
     val semesterEndDate by viewModel.semesterEndDate.collectAsState()
@@ -93,6 +98,7 @@ fun AuditScreen(
     var showHolidayDialog by remember { mutableStateOf(false) }
     var showCancelledClassesSheet by remember { mutableStateOf(false) }
     var showCollegeOffSheet by remember { mutableStateOf(false) }
+    var showShareReportSheet by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var enteringMarksRecord by remember { mutableStateOf<com.example.data.local.entity.TestRecordEntity?>(null) }
 
@@ -181,6 +187,62 @@ fun AuditScreen(
                             Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
+                }
+            }
+        }
+
+        // =========================================================================
+        // 0. AUDIT HEADER BAR WITH SHARE REPORT STUDIO ENTRYPOINT (v2.4.3)
+        // =========================================================================
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Audit & Analytics",
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Attendance, 4-tier time & AI insights",
+                        color = colors.textSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.primaryAccent.copy(alpha = 0.14f))
+                        .border(0.5.dp, colors.primaryAccent.copy(alpha = 0.4f), CircleShape)
+                        .clickable {
+                            CaliperSoundManager.playSnap(view)
+                            CaliperHapticManager.tick(context)
+                            showShareReportSheet = true
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .testTag("audit_header_share_report_button"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.IosShare,
+                        contentDescription = "Share Report",
+                        tint = colors.primaryAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Share Report",
+                        color = colors.primaryAccent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -936,7 +998,8 @@ fun AuditScreen(
                         overrides = rescheduleOverrides,
                         subjects = subjects,
                         use24HourFormat = is24HourFormat,
-                        timeCategories = timeCategories
+                        timeCategories = timeCategories,
+                        dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes
                     )
                 }
             }
@@ -953,7 +1016,8 @@ fun AuditScreen(
                 timeBlocks,
                 habits,
                 habitLogs,
-                dailyStudyGoalMinutes
+                dailyStudyGoalMinutes,
+                dailyRechargeBudgetMinutes
             ) {
                 com.example.domain.FocusLogic.computeSevenDayInsights(
                     endDate = todayDate,
@@ -965,7 +1029,8 @@ fun AuditScreen(
                     habits = habits,
                     habitLogs = habitLogs,
                     dailyStudyGoalMinutes = dailyStudyGoalMinutes,
-                    historyDays = 60
+                    historyDays = 60,
+                    dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes
                 )
             }
             SevenDayInsightsCard(
@@ -973,6 +1038,26 @@ fun AuditScreen(
                 onSelectDate = { tappedDate ->
                     selectedAuditDate = tappedDate
                     displayedMonth = YearMonth.from(tappedDate)
+                }
+            )
+        }
+
+        // 4C. Scientific AI Deep Audit Card (v2.4.3 — Zero-Math Verified Snapshot + Vault Fallback)
+        item {
+            AiDeepAuditCard(
+                auditState = aiDeepAuditState,
+                vaultState = jarvisVaultState,
+                persona = assistantPersona,
+                onSelectRange = { range -> viewModel.setAiDeepAuditRange(range) },
+                onRunAudit = { range, forcedProvider ->
+                    viewModel.runAiDeepAudit(range = range, forcedProvider = forcedProvider)
+                },
+                onDiscussWithAssistant = {
+                    viewModel.primeJarvisWithAuditDiscussion()
+                    onOpenAssistant()
+                },
+                onOpenShareReport = {
+                    showShareReportSheet = true
                 }
             )
         }
@@ -1117,6 +1202,14 @@ fun AuditScreen(
             onDismiss = { showHolidayDialog = false },
             onSaveHoliday = { range -> viewModel.saveHolidayRange(range) },
             onDeleteHoliday = { id -> viewModel.deleteHolidayRange(id) }
+        )
+    }
+
+    if (showShareReportSheet) {
+        ShareReportBottomSheet(
+            viewModel = viewModel,
+            initialDate = selectedAuditDate,
+            onDismiss = { showShareReportSheet = false }
         )
     }
 

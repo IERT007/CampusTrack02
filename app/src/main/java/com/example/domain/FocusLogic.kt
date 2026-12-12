@@ -30,11 +30,12 @@ enum class FocusCategory(val key: String, val label: String) {
     }
 }
 
-enum class TimeImpactType(val key: String, val label: String) {
-    PRODUCTIVE("PRODUCTIVE", "Productive"),
-    ESSENTIAL("ESSENTIAL", "Essential"),
-    SLEEP("SLEEP", "Sleep"),
-    LEAK("LEAK", "Leak");
+enum class TimeImpactType(val key: String, val label: String, val shortLabel: String) {
+    PRODUCTIVE("PRODUCTIVE", "Core / Growth", "Core"),
+    ESSENTIAL("ESSENTIAL", "Essential / Routine", "Essential"),
+    RECHARGE("RECHARGE", "Recharge / Leisure", "Recharge"),
+    SLEEP("SLEEP", "Sleep / Rest", "Sleep"),
+    LEAK("LEAK", "Unplanned Drift", "Drift");
 
     companion object {
         fun fromKey(key: String?): TimeImpactType? =
@@ -84,22 +85,29 @@ data class DailyTimeSummary(
     val essentialMinutes: Int = roomMinutes,
     val sleepMinutes: Int = 0,
     val nightSleepMinutes: Int = 0,
+    val rawRechargeMinutes: Int = 0,
+    val rechargeBudgetMinutes: Int = 120,
+    val normalRechargeMinutes: Int = minOf(rawRechargeMinutes, rechargeBudgetMinutes.coerceAtLeast(0)),
+    val overflowDriftMinutes: Int = (rawRechargeMinutes - rechargeBudgetMinutes.coerceAtLeast(0)).coerceAtLeast(0),
     val tileBreakdown: List<Pair<String, Int>> = emptyList()
 ) {
     val productiveMinutes: Int get() = collegeMinutes + selfStudyMinutes + skillsMinutes + productiveOtherMinutes
     val effectiveEssentialMinutes: Int get() = if (essentialMinutes > 0) essentialMinutes else roomMinutes
-    val leakMinutes: Int get() = timepassMinutes
-    val totalLoggedMinutes: Int get() = productiveMinutes + effectiveEssentialMinutes + sleepMinutes + leakMinutes
+    val directDriftMinutes: Int get() = timepassMinutes
+    val totalDriftMinutes: Int get() = directDriftMinutes + overflowDriftMinutes
+    val leakMinutes: Int get() = totalDriftMinutes
+    val totalLoggedMinutes: Int get() = productiveMinutes + effectiveEssentialMinutes + sleepMinutes + normalRechargeMinutes + totalDriftMinutes
     val untrackedMinutes: Int get() = (1440 - totalLoggedMinutes).coerceAtLeast(0)
     val hasLoggedData: Boolean get() = totalLoggedMinutes > 0
-    val discretionaryTotalMinutes: Int get() = productiveMinutes + leakMinutes
-    val isRoutineOnly: Boolean get() = discretionaryTotalMinutes == 0 && (effectiveEssentialMinutes > 0 || sleepMinutes > 0)
+    val discretionaryTotalMinutes: Int get() = productiveMinutes + totalDriftMinutes
+    val isRoutineOnly: Boolean get() = discretionaryTotalMinutes == 0 && (effectiveEssentialMinutes > 0 || sleepMinutes > 0 || normalRechargeMinutes > 0)
 
     /**
-     * Discretionary Productive % Formula (v2.4.2):
-     * Productive / (Productive + Leak) * 100.
-     * Essential (Cooking, Commute, Market, Room) and Sleep NEVER penalize or artificially inflate efficiency.
-     * Returns null when Productive + Leak == 0 so UI displays "Routine Only" or "--%".
+     * Target-First Focus Balance % Formula (v2.4.3):
+     * Core / (Core + totalDrift) * 100.
+     * Essential (Cooking, Commute, Market, Room), Sleep, and Normal Recharge (within budget)
+     * NEVER penalize or artificially inflate efficiency.
+     * Returns null when Core + totalDrift == 0 so UI displays "Routine Only" or "--%".
      */
     val productiveRatioPercent: Int?
         get() = if (discretionaryTotalMinutes > 0) {
@@ -107,6 +115,8 @@ data class DailyTimeSummary(
         } else {
             null
         }
+
+    val focusBalancePercent: Int? get() = productiveRatioPercent
 }
 
 sealed interface TimelineBlockItem {
@@ -490,6 +500,12 @@ object FocusLogic {
         return result.sortedBy { it.startMinute }
     }
 
+    fun defaultRechargeCategories(): List<TimeCategoryEntity> = listOf(
+        TimeCategoryEntity(name = "YouTube / Media", impactType = TimeImpactType.RECHARGE.key, colorHex = "#0EA5E9", isDefault = true, isHidden = false, sortOrder = 11),
+        TimeCategoryEntity(name = "Walk / Relax", impactType = TimeImpactType.RECHARGE.key, colorHex = "#10B981", isDefault = true, isHidden = false, sortOrder = 12),
+        TimeCategoryEntity(name = "Entertainment", impactType = TimeImpactType.RECHARGE.key, colorHex = "#38BDF8", isDefault = true, isHidden = false, sortOrder = 13)
+    )
+
     fun defaultTimeCategories(): List<TimeCategoryEntity> = listOf(
         TimeCategoryEntity(name = "Self-Study", impactType = TimeImpactType.PRODUCTIVE.key, colorHex = "#22C55E", isDefault = true, isHidden = false, sortOrder = 0),
         TimeCategoryEntity(name = "Skills", impactType = TimeImpactType.PRODUCTIVE.key, colorHex = "#F59E0B", isDefault = true, isHidden = false, sortOrder = 1),
@@ -501,8 +517,9 @@ object FocusLogic {
         TimeCategoryEntity(name = "Market / Outing", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#06B6D4", isDefault = true, isHidden = false, sortOrder = 7),
         TimeCategoryEntity(name = "Friends / Family", impactType = TimeImpactType.ESSENTIAL.key, colorHex = "#EC4899", isDefault = true, isHidden = false, sortOrder = 8),
         TimeCategoryEntity(name = "Night Sleep", impactType = TimeImpactType.SLEEP.key, colorHex = "#6366F1", isDefault = true, isHidden = false, sortOrder = 9),
-        TimeCategoryEntity(name = "Afternoon Nap", impactType = TimeImpactType.SLEEP.key, colorHex = "#8B5CF6", isDefault = true, isHidden = false, sortOrder = 10),
-        TimeCategoryEntity(name = "Timepass", impactType = TimeImpactType.LEAK.key, colorHex = "#EF4444", isDefault = true, isHidden = false, sortOrder = 11)
+        TimeCategoryEntity(name = "Afternoon Nap", impactType = TimeImpactType.SLEEP.key, colorHex = "#8B5CF6", isDefault = true, isHidden = false, sortOrder = 10)
+    ) + defaultRechargeCategories() + listOf(
+        TimeCategoryEntity(name = "Timepass", impactType = TimeImpactType.LEAK.key, colorHex = "#EF4444", isDefault = true, isHidden = false, sortOrder = 14)
     )
 
     fun resolveCategoryName(block: TimeBlockEntity): String {
@@ -547,7 +564,9 @@ object FocusLogic {
         return when {
             lower == "skills" || lower.contains("skill") -> TimeLogBucket.SKILLS.key
             impactType == TimeImpactType.PRODUCTIVE -> TimeLogBucket.SELF_STUDY.key
-            impactType == TimeImpactType.ESSENTIAL || impactType == TimeImpactType.SLEEP -> TimeLogBucket.ROOM.key
+            impactType == TimeImpactType.ESSENTIAL ||
+                impactType == TimeImpactType.SLEEP ||
+                impactType == TimeImpactType.RECHARGE -> TimeLogBucket.ROOM.key
             impactType == TimeImpactType.LEAK -> TimeLogBucket.TIMEPASS.key
             else -> TimeLogBucket.SELF_STUDY.key
         }
@@ -556,12 +575,14 @@ object FocusLogic {
     fun defaultColorHexForImpact(impactType: TimeImpactType): String = when (impactType) {
         TimeImpactType.PRODUCTIVE -> "#22C55E"
         TimeImpactType.ESSENTIAL -> "#F97316"
+        TimeImpactType.RECHARGE -> "#0EA5E9"
         TimeImpactType.SLEEP -> "#6366F1"
         TimeImpactType.LEAK -> "#EF4444"
     }
 
     /**
-     * Builds the 24-hour DailyTimeSummary for [dateStr] directly from auto-linked Present lectures + TimeBlockEntity rows.
+     * Builds the 24-hour 4-Tier Balanced DailyTimeSummary for [dateStr] directly from auto-linked
+     * Present lectures + TimeBlockEntity rows, applying [dailyRechargeBudgetMinutes] overflow math.
      */
     fun buildDailyTimeSummaryFromBlocks(
         dateStr: String,
@@ -569,10 +590,12 @@ object FocusLogic {
         regularSlots: List<TimetableSlotEntity>,
         extraSlots: List<ExtraSlotEntity>,
         overrides: List<RescheduleOverrideEntity>,
-        timeBlocks: List<TimeBlockEntity>
+        timeBlocks: List<TimeBlockEntity>,
+        dailyRechargeBudgetMinutes: Int = 120
     ): DailyTimeSummary {
         val collegeMins = calculateCollegeMinutesForDate(dateStr, logs, regularSlots, extraSlots, overrides)
         val dayBlocks = timeBlocks.filter { it.date == dateStr }
+        val budgetMins = dailyRechargeBudgetMinutes.coerceIn(30, 240)
 
         var selfStudyMins = 0
         var skillsMins = 0
@@ -580,7 +603,8 @@ object FocusLogic {
         var essentialMins = 0
         var sleepMins = 0
         var nightSleepMins = 0
-        var leakMins = 0
+        var rawRechargeMins = 0
+        var directDriftMins = 0
 
         val tileMap = linkedMapOf<String, Int>()
         if (collegeMins > 0) {
@@ -607,15 +631,19 @@ object FocusLogic {
                     }
                 }
                 TimeImpactType.ESSENTIAL -> essentialMins += dur
+                TimeImpactType.RECHARGE -> rawRechargeMins += dur
                 TimeImpactType.SLEEP -> {
                     sleepMins += dur
                     if (catName.equals("Night Sleep", ignoreCase = true) || blk.isOvernight) {
                         nightSleepMins += dur
                     }
                 }
-                TimeImpactType.LEAK -> leakMins += dur
+                TimeImpactType.LEAK -> directDriftMins += dur
             }
         }
+
+        val normalRechargeMins = minOf(rawRechargeMins, budgetMins)
+        val overflowDriftMins = (rawRechargeMins - budgetMins).coerceAtLeast(0)
 
         val sortedBreakdown = tileMap.entries
             .sortedByDescending { it.value }
@@ -627,11 +655,15 @@ object FocusLogic {
             selfStudyMinutes = selfStudyMins,
             skillsMinutes = skillsMins,
             roomMinutes = essentialMins,
-            timepassMinutes = leakMins,
+            timepassMinutes = directDriftMins,
             productiveOtherMinutes = productiveOtherMins,
             essentialMinutes = essentialMins,
             sleepMinutes = sleepMins,
             nightSleepMinutes = nightSleepMins,
+            rawRechargeMinutes = rawRechargeMins,
+            rechargeBudgetMinutes = budgetMins,
+            normalRechargeMinutes = normalRechargeMins,
+            overflowDriftMinutes = overflowDriftMins,
             tileBreakdown = sortedBreakdown
         )
     }
@@ -842,7 +874,10 @@ object FocusLogic {
             lower.contains("room") -> listOf("Room Clean", "Laundry", "Organizing", "Bath / Ready", "Rest")
             lower.contains("night sleep") -> listOf("Night Sleep", "Deep Sleep", "Early Sleep", "Late Sleep")
             lower.contains("nap") || impactType == TimeImpactType.SLEEP -> listOf("Afternoon Nap", "Power Nap", "Short Rest")
-            impactType == TimeImpactType.LEAK -> listOf("Reels / Phone", "YouTube", "Idle Chat", "Gaming", "Scrolling")
+            lower.contains("youtube") || lower.contains("media") -> listOf("YouTube", "Podcast", "Tech Video", "Music", "Documentary")
+            lower.contains("walk") || lower.contains("relax") -> listOf("Evening Walk", "Terrace Break", "Chai & Relax", "Music Break")
+            lower.contains("entertainment") || impactType == TimeImpactType.RECHARGE -> listOf("Series / Movie", "Cricket Match", "Gaming Break", "Music", "Relaxing")
+            impactType == TimeImpactType.LEAK -> listOf("Reels / Scrolling", "Endless Shorts", "Idle Phone", "Distracted Browsing")
             impactType == TimeImpactType.PRODUCTIVE -> listOf("Focused Session", "Practice", "Deep Work", "Review")
             else -> listOf("Routine", "Daily Chore", "Break", "Errand")
         }
@@ -930,11 +965,13 @@ object FocusLogic {
             summary.totalLoggedMinutes == 0 ->
                 "Log your sleep, routines, or study blocks to audit your 24 hours."
             summary.isRoutineOnly ->
-                "${formatHoursDecimal(summary.effectiveEssentialMinutes + summary.sleepMinutes)} routine & sleep logged — add a focused block toward your $goalLabel goal."
+                "${formatHoursDecimal(summary.effectiveEssentialMinutes + summary.sleepMinutes + summary.normalRechargeMinutes)} routine, sleep & recharge logged — add a focused block toward your $goalLabel goal."
+            summary.overflowDriftMinutes > 0 && leakMins > focusedStudyMins ->
+                "Recharge crossed budget by ${formatMinutesCompact(summary.overflowDriftMinutes)} (total drift ${formatMinutesCompact(leakMins)}) — lock in a 30m study block."
             leakMins > focusedStudyMins && leakMins >= 45 ->
-                "Leak time exceeded Study & Skills today — lock in a 30m revision block."
+                "Unplanned drift exceeded Study & Skills today — lock in a 30m revision block."
             focusedStudyMins >= goalMins ->
-                "${formatHoursDecimal(focusedStudyMins)} Study & Skills logged — daily $goalLabel goal achieved."
+                "${formatHoursDecimal(focusedStudyMins)} Core Study & Skills logged — daily $goalLabel goal achieved."
             focusedStudyMins > 0 -> {
                 val remaining = (goalMins - focusedStudyMins).coerceAtLeast(15)
                 val label = if (summary.skillsMinutes > 0 && studyMins > 0) "Study & Skills"
@@ -999,11 +1036,11 @@ object FocusLogic {
     ): DayTimeLayerState {
         if (summary.totalLoggedMinutes <= 0) return DayTimeLayerState.NO_DATA
         val studyAndSkills = summary.selfStudyMinutes + summary.skillsMinutes
-        val leak = summary.timepassMinutes
+        val drift = summary.totalDriftMinutes
         val goal = dailyStudyGoalMinutes.coerceIn(60, 480)
         return when {
-            studyAndSkills >= goal && studyAndSkills > leak -> DayTimeLayerState.GOAL_MET
-            leak > studyAndSkills && leak > 0 -> DayTimeLayerState.LEAK_HIGH
+            studyAndSkills >= goal && studyAndSkills > drift -> DayTimeLayerState.GOAL_MET
+            drift > studyAndSkills && drift > 0 -> DayTimeLayerState.LEAK_HIGH
             else -> DayTimeLayerState.BELOW_GOAL
         }
     }
@@ -1079,7 +1116,8 @@ object FocusLogic {
         habits: List<HabitEntity>,
         habitLogs: List<HabitLogEntity>,
         dailyStudyGoalMinutes: Int = 180,
-        historyDays: Int = 7
+        historyDays: Int = 7,
+        dailyRechargeBudgetMinutes: Int = 120
     ): SevenDayInsights {
         val spanDays = historyDays.coerceIn(7, 90)
         val activeHabits = habits.filter { !it.isArchived }
@@ -1089,7 +1127,8 @@ object FocusLogic {
 
         val barPoints = mutableListOf<SevenDayBarPoint>()
         var totalStudyAndSkills7d = 0
-        var totalLeak7d = 0
+        var totalDrift7d = 0
+        var totalRecharge7d = 0
         var totalNightSleep7d = 0
         var sleepLoggedDays7d = 0
         var totalScheduledHabits7d = 0
@@ -1103,12 +1142,14 @@ object FocusLogic {
                 regularSlots = regularSlots,
                 extraSlots = extraSlots,
                 overrides = overrides,
-                timeBlocks = timeBlocks
+                timeBlocks = timeBlocks,
+                dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes
             )
 
             if (dStr in last7DateStrSet) {
                 totalStudyAndSkills7d += (summary.selfStudyMinutes + summary.skillsMinutes)
-                totalLeak7d += summary.leakMinutes
+                totalDrift7d += summary.totalDriftMinutes
+                totalRecharge7d += summary.normalRechargeMinutes
                 val sleepForAvg = if (summary.nightSleepMinutes > 0) summary.nightSleepMinutes else summary.sleepMinutes
                 if (sleepForAvg > 0) {
                     totalNightSleep7d += sleepForAvg
@@ -1136,7 +1177,10 @@ object FocusLogic {
                     essentialMinutes = summary.effectiveEssentialMinutes,
                     sleepMinutes = summary.sleepMinutes,
                     nightSleepMinutes = summary.nightSleepMinutes,
-                    leakMinutes = summary.leakMinutes,
+                    normalRechargeMinutes = summary.normalRechargeMinutes,
+                    overflowDriftMinutes = summary.overflowDriftMinutes,
+                    directDriftMinutes = summary.directDriftMinutes,
+                    leakMinutes = summary.totalDriftMinutes,
                     totalLoggedMinutes = summary.totalLoggedMinutes
                 )
             )
@@ -1182,9 +1226,11 @@ object FocusLogic {
             avgStudyMinutesPerDay = totalStudyAndSkills7d / 7,
             avgSleepMinutesPerDay = avgSleepMins,
             habitCompletionRatePercent = habitRate,
-            totalLeakMinutes = totalLeak7d,
+            totalLeakMinutes = totalDrift7d,
+            totalRechargeMinutes = totalRecharge7d,
             weeklyStudyTotalMinutes = totalStudyAndSkills7d,
-            dailyGoalMinutes = dailyStudyGoalMinutes.coerceIn(60, 480)
+            dailyGoalMinutes = dailyStudyGoalMinutes.coerceIn(60, 480),
+            dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes.coerceIn(30, 240)
         )
     }
 
@@ -1258,7 +1304,10 @@ data class SevenDayBarPoint(
     val totalLoggedMinutes: Int,
     val essentialMinutes: Int = 0,
     val sleepMinutes: Int = 0,
-    val nightSleepMinutes: Int = 0
+    val nightSleepMinutes: Int = 0,
+    val normalRechargeMinutes: Int = 0,
+    val overflowDriftMinutes: Int = 0,
+    val directDriftMinutes: Int = 0
 )
 
 data class SevenDayInsights(
@@ -1269,5 +1318,7 @@ data class SevenDayInsights(
     val totalLeakMinutes: Int,
     val weeklyStudyTotalMinutes: Int,
     val dailyGoalMinutes: Int,
-    val avgSleepMinutesPerDay: Int? = null
+    val avgSleepMinutesPerDay: Int? = null,
+    val totalRechargeMinutes: Int = 0,
+    val dailyRechargeBudgetMinutes: Int = 120
 )

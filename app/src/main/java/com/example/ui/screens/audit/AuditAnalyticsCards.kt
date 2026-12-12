@@ -53,6 +53,7 @@ import com.example.domain.FocusLogic
 import com.example.domain.SevenDayInsights
 import com.example.domain.TimeImpactType
 import com.example.ui.screens.focus.EssentialAccentColor
+import com.example.ui.screens.focus.RechargeAccentColor
 import com.example.ui.screens.focus.SleepAccentColor
 import com.example.ui.screens.focus.TimeStackedBar
 import com.example.ui.screens.focus.parseHexColorSafe
@@ -88,6 +89,7 @@ fun UnifiedDayDossierHabitsAndTimeSections(
     subjects: List<SubjectEntity>,
     use24HourFormat: Boolean,
     timeCategories: List<TimeCategoryEntity> = FocusLogic.defaultTimeCategories(),
+    dailyRechargeBudgetMinutes: Int = 120,
     modifier: Modifier = Modifier
 ) {
     val colors = CaliperTheme.colors
@@ -102,14 +104,15 @@ fun UnifiedDayDossierHabitsAndTimeSections(
         )
     }
 
-    val timeSummary = remember(dateStr, attendanceLogs, regularSlots, extraSlots, overrides, timeBlocks) {
+    val timeSummary = remember(dateStr, attendanceLogs, regularSlots, extraSlots, overrides, timeBlocks, dailyRechargeBudgetMinutes) {
         FocusLogic.buildDailyTimeSummaryFromBlocks(
             dateStr = dateStr,
             logs = attendanceLogs,
             regularSlots = regularSlots,
             extraSlots = extraSlots,
             overrides = overrides,
-            timeBlocks = timeBlocks
+            timeBlocks = timeBlocks,
+            dailyRechargeBudgetMinutes = dailyRechargeBudgetMinutes
         )
     }
 
@@ -315,7 +318,7 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                     letterSpacing = 0.8.sp
                 )
 
-                val ratio = timeSummary.productiveRatioPercent
+                val ratio = timeSummary.focusBalancePercent
                 val pillColor = when {
                     ratio == null -> colors.textSecondary
                     ratio >= 65 -> colors.safeGreen
@@ -323,7 +326,7 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                     else -> colors.dangerRed
                 }
                 val badgeText = when {
-                    ratio != null -> "$ratio% Productive • ${FocusLogic.formatMinutesCompact(timeSummary.totalLoggedMinutes)}"
+                    ratio != null -> "$ratio% Balance • ${FocusLogic.formatMinutesCompact(timeSummary.totalLoggedMinutes)}"
                     timeSummary.isRoutineOnly -> "Routine Only • ${FocusLogic.formatMinutesCompact(timeSummary.totalLoggedMinutes)}"
                     else -> "No Data"
                 }
@@ -348,12 +351,13 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                 studyColor = colors.safeGreen,
                 skillsColor = colors.safeGreen,
                 roomColor = EssentialAccentColor,
+                rechargeColor = RechargeAccentColor,
                 sleepColor = SleepAccentColor,
                 leakColor = colors.dangerRed,
                 barHeight = 8.dp
             )
 
-            // Compact inline breakdown metrics for College, Productive, Essential, Sleep, Leak
+            // Compact inline breakdown metrics for College, Core, Essential, Recharge, Sleep, Drift
             if (timeSummary.hasLoggedData) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -365,21 +369,24 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                     }
                     val manualProd = (timeSummary.productiveMinutes - timeSummary.collegeMinutes).coerceAtLeast(0)
                     if (manualProd > 0) {
-                        MiniTimeStat("Productive", FocusLogic.formatHoursDecimal(manualProd), colors.safeGreen)
+                        MiniTimeStat("Core", FocusLogic.formatHoursDecimal(manualProd), colors.safeGreen)
                     }
                     if (timeSummary.effectiveEssentialMinutes > 0) {
                         MiniTimeStat("Essential", FocusLogic.formatHoursDecimal(timeSummary.effectiveEssentialMinutes), EssentialAccentColor)
                     }
+                    if (timeSummary.normalRechargeMinutes > 0) {
+                        MiniTimeStat("Recharge", FocusLogic.formatHoursDecimal(timeSummary.normalRechargeMinutes), RechargeAccentColor)
+                    }
                     if (timeSummary.sleepMinutes > 0) {
                         MiniTimeStat("Sleep", FocusLogic.formatHoursDecimal(timeSummary.sleepMinutes), SleepAccentColor)
                     }
-                    if (timeSummary.leakMinutes > 0) {
-                        MiniTimeStat("Leak", FocusLogic.formatHoursDecimal(timeSummary.leakMinutes), colors.dangerRed)
+                    if (timeSummary.totalDriftMinutes > 0) {
+                        MiniTimeStat("Drift", FocusLogic.formatHoursDecimal(timeSummary.totalDriftMinutes), colors.dangerRed)
                     }
                 }
             }
 
-            // Chronological Manual Time Blocks preview / collapsible list (including Essential & Sleep)
+            // Chronological Manual Time Blocks preview / collapsible list (including Essential, Recharge & Sleep)
             if (dayManualBlocks.isNotEmpty()) {
                 val visibleBlocks = if (expandAllBlocks || dayManualBlocks.size <= 4) {
                     dayManualBlocks
@@ -397,10 +404,15 @@ fun UnifiedDayDossierHabitsAndTimeSections(
                         val impactColor = when (impact) {
                             TimeImpactType.PRODUCTIVE -> colors.safeGreen
                             TimeImpactType.ESSENTIAL -> EssentialAccentColor
+                            TimeImpactType.RECHARGE -> RechargeAccentColor
                             TimeImpactType.SLEEP -> SleepAccentColor
                             TimeImpactType.LEAK -> colors.dangerRed
                         }
-                        val accent = parseHexColorSafe(catEntity?.colorHex, impactColor)
+                        val accent = if (impact == TimeImpactType.LEAK && catEntity?.impactType == TimeImpactType.RECHARGE.key) {
+                            colors.dangerRed
+                        } else {
+                            parseHexColorSafe(catEntity?.colorHex, impactColor)
+                        }
                         val startLabel = FocusLogic.formatMinuteOfDay(blk.startMinute, use24HourFormat) + if (isOvernight) " (prev)" else ""
                         val endLabel = FocusLogic.formatMinuteOfDay(blk.endMinute, use24HourFormat)
                         val timeRange = "$startLabel – $endLabel"
@@ -577,6 +589,7 @@ fun SevenDayInsightsCard(
     val coroutineScope = rememberCoroutineScope()
 
     val productiveColor = colors.safeGreen
+    val rechargeColor = RechargeAccentColor
     val leakColor = colors.dangerRed
     val goalLineColor = colors.primaryAccent
     val essentialColor = EssentialAccentColor.copy(alpha = 0.42f)
@@ -620,8 +633,8 @@ fun SevenDayInsightsCard(
     // Dynamic Y-axis scaling with >= 20% headroom above tallest visible bar & goal line
     val maxVisibleMinutes = remember(visibleDays, showFullDayBase) {
         visibleDays.maxOfOrNull { pt ->
-            if (showFullDayBase) pt.productiveMinutes + pt.leakMinutes + pt.essentialMinutes + pt.sleepMinutes
-            else pt.productiveMinutes + pt.leakMinutes
+            if (showFullDayBase) pt.productiveMinutes + pt.normalRechargeMinutes + pt.leakMinutes + pt.essentialMinutes + pt.sleepMinutes
+            else pt.productiveMinutes + pt.normalRechargeMinutes + pt.leakMinutes
         } ?: 0
     }
     val rawCeilingMinutes = max(
@@ -745,7 +758,7 @@ fun SevenDayInsightsCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Prod ${FocusLogic.formatHoursDecimal(pt.productiveMinutes)} • Ess ${FocusLogic.formatHoursDecimal(pt.essentialMinutes)} • Sleep ${FocusLogic.formatHoursDecimal(pt.sleepMinutes)} • Leak ${FocusLogic.formatHoursDecimal(pt.leakMinutes)}",
+                        text = "Core ${FocusLogic.formatHoursDecimal(pt.productiveMinutes)} • Rech ${FocusLogic.formatHoursDecimal(pt.normalRechargeMinutes)} • Sleep ${FocusLogic.formatHoursDecimal(pt.sleepMinutes)} • Drift ${FocusLogic.formatHoursDecimal(pt.leakMinutes)}",
                         color = colors.textSecondary,
                         fontSize = 10.sp,
                         maxLines = 1,
@@ -897,6 +910,7 @@ fun SevenDayInsightsCard(
                                             if (pt.essentialMinutes > 0) add(pt.essentialMinutes to essentialColor)
                                         }
                                         if (pt.productiveMinutes > 0) add(pt.productiveMinutes to productiveColor)
+                                        if (pt.normalRechargeMinutes > 0) add(pt.normalRechargeMinutes to rechargeColor)
                                         if (pt.leakMinutes > 0) add(pt.leakMinutes to leakColor)
                                     }
 
@@ -962,11 +976,12 @@ fun SevenDayInsightsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ChartLegendDot("Productive", productiveColor)
-                    ChartLegendDot("Leak", leakColor)
+                    ChartLegendDot("Core", productiveColor)
+                    ChartLegendDot("Rech", rechargeColor)
+                    ChartLegendDot("Drift", leakColor)
                     ChartLegendDot("Goal", goalLineColor)
                 }
 
@@ -1062,7 +1077,7 @@ fun SevenDayInsightsCard(
                     modifier = Modifier.weight(1f)
                 )
                 InsightKpiTile(
-                    label = "Total Leak",
+                    label = "Total Drift",
                     value = FocusLogic.formatHoursDecimal(insights.totalLeakMinutes),
                     accent = if (insights.totalLeakMinutes > 0) colors.dangerRed else colors.textSecondary,
                     modifier = Modifier.weight(1f)
