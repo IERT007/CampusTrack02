@@ -3,10 +3,15 @@ package com.example.notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.example.data.DataStoreManager
 import com.example.data.local.AppDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -25,36 +30,42 @@ class PreLectureReceiver : BroadcastReceiver() {
         val startTime = intent?.getStringExtra("startTime") ?: intent?.getStringExtra("time") ?: ""
         val endTime = intent?.getStringExtra("endTime") ?: ""
 
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                NotificationHelper.createNotificationChannels(appContext)
+                withTimeout(8_000L) {
+                    NotificationHelper.createNotificationChannels(appContext)
 
-                val db = AppDatabase.getInstance(appContext)
-                val today = LocalDate.now()
-                val todayStr = today.format(DateTimeFormatter.ISO_LOCAL_DATE)
-                val isSunday = (today.dayOfWeek.value == 7)
+                    val db = AppDatabase.getInstance(appContext)
+                    val today = LocalDate.now()
+                    val todayStr = today.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                    val isSunday = (today.dayOfWeek.value == 7)
 
-                val prefs = appContext.getSharedPreferences("caliper_settings", Context.MODE_PRIVATE)
-                val semesterStartDate = prefs.getString("semester_start_date", "2026-07-15") ?: "2026-07-15"
-                val semesterEndDate = prefs.getString("semester_end_date", "2026-12-15") ?: "2026-12-15"
-                val isOutsideSemester = (todayStr < semesterStartDate || todayStr > semesterEndDate)
+                    val activeSemester = db.semesterDao().getActiveSemesterDirect()
+                    val dataStore = DataStoreManager(appContext)
+                    val semesterStartDate = activeSemester?.startDate?.takeIf { it.isNotBlank() }
+                        ?: dataStore.semesterStartDateFlow.first()
+                    val semesterEndDate = activeSemester?.endDate?.takeIf { it.isNotBlank() }
+                        ?: dataStore.semesterEndDateFlow.first()
+                    val isOutsideSemester = (todayStr < semesterStartDate || todayStr > semesterEndDate)
 
-                val holiday = db.holidayRangeDao().getHolidayForDate(todayStr)
-                val dayStatus = db.dailyDayStatusDao().getDayStatusDirect(todayStr)
-                val isDeclaredOff = dayStatus?.leaveCategory in listOf("college_holiday", "strike")
+                    val holiday = db.holidayRangeDao().getHolidayForDate(todayStr)
+                    val dayStatus = db.dailyDayStatusDao().getDayStatusDirect(todayStr)
+                    val isDeclaredOff = dayStatus?.leaveCategory in listOf("college_holiday", "strike")
 
-                // Suppress alert on holidays, off-days, Sundays, or outside semester bounds
-                if (holiday != null || isDeclaredOff || isSunday || isOutsideSemester) {
-                    return@launch
+                    // Suppress alert on holidays, off-days, Sundays, or outside semester bounds
+                    if (holiday != null || isDeclaredOff || isSunday || isOutsideSemester) {
+                        return@withTimeout
+                    }
+
+                    NotificationHelper.showPreLectureHeadsUp(
+                        context = appContext,
+                        subjectName = subjectName,
+                        roomNo = roomNo,
+                        startTime = startTime,
+                        endTime = endTime
+                    )
                 }
-
-                NotificationHelper.showPreLectureHeadsUp(
-                    context = appContext,
-                    subjectName = subjectName,
-                    roomNo = roomNo,
-                    startTime = startTime,
-                    endTime = endTime
-                )
+            } catch (_: TimeoutCancellationException) {
             } finally {
                 asyncPendingResult.finish()
             }

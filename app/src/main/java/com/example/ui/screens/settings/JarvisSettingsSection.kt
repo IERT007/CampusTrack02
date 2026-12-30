@@ -34,11 +34,16 @@ import com.example.data.local.entity.JarvisMemoryEntity
 import com.example.jarvis.AssistantPersona
 import com.example.jarvis.JarvisProvider
 import com.example.jarvis.JarvisVoiceProfile
+import com.example.jarvis.LastAiError
 import com.example.jarvis.ProviderConfig
 import com.example.jarvis.ProviderTestStatus
 import com.example.ui.MainViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.CaliperTheme
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Clean ColorOS Grouped Settings Section: "Jarvis AI & API Vault"
@@ -57,6 +62,7 @@ fun JarvisSettingsSection(
     val vaultState by viewModel.jarvisVaultState.collectAsState()
     val testStatuses by viewModel.jarvisProviderTestStatus.collectAsState()
     val memories by viewModel.jarvisMemories.collectAsState()
+    val lastAiError by viewModel.lastAiError.collectAsState()
 
     var expandedProvider by remember { mutableStateOf<JarvisProvider?>(JarvisProvider.GEMINI) }
     var showMemoryManager by remember { mutableStateOf(false) }
@@ -273,6 +279,12 @@ fun JarvisSettingsSection(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+        LastAiErrorDiagnosticsCard(
+            lastError = lastAiError,
+            onClear = { viewModel.clearLastAiError() }
+        )
+
         Spacer(modifier = Modifier.height(14.dp))
         HorizontalDivider(color = colors.divider, thickness = 0.5.dp)
         Spacer(modifier = Modifier.height(12.dp))
@@ -446,6 +458,155 @@ fun JarvisSettingsSection(
             onUpdate = { viewModel.updateJarvisMemory(it) },
             onDelete = { viewModel.deleteJarvisMemory(it) }
         )
+    }
+}
+
+@Composable
+private fun LastAiErrorDiagnosticsCard(
+    lastError: LastAiError?,
+    onClear: () -> Unit
+) {
+    val colors = CaliperTheme.colors
+    var expanded by remember(lastError?.timestampMillis) { mutableStateOf(false) }
+
+    val formattedTime = remember(lastError?.timestampMillis) {
+        val ts = lastError?.timestampMillis ?: 0L
+        if (ts > 0L) {
+            runCatching {
+                Instant.ofEpochMilli(ts)
+                    .atZone(ZoneId.of("Asia/Kolkata"))
+                    .format(DateTimeFormatter.ofPattern("dd MMM, hh:mm:ss a", Locale.ENGLISH)) + " IST"
+            }.getOrDefault("")
+        } else ""
+    }
+
+    val accentColor = if (lastError != null) colors.dangerRed else colors.textMuted
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (lastError != null) colors.dangerRed.copy(alpha = 0.08f)
+                else colors.surfaceVariant
+            )
+            .border(
+                width = 0.5.dp,
+                color = if (lastError != null) colors.dangerRed.copy(alpha = 0.35f) else colors.border,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .testTag("jarvis_last_error_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = lastError != null) { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (lastError != null) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircleOutline,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (lastError != null) {
+                            "Last AI Error • ${lastError.providerName}"
+                        } else {
+                            "Last AI Error • None"
+                        },
+                        color = if (lastError != null) colors.textPrimary else colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    if (lastError != null && formattedTime.isNotBlank()) {
+                        Text(
+                            text = formattedTime,
+                            color = colors.textMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (lastError != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (lastError.httpStatusCode != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.dangerRed.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "HTTP ${lastError.httpStatusCode}",
+                                color = colors.dangerRed,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse error" else "Expand error",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = expanded && lastError != null) {
+            if (lastError != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(color = colors.dangerRed.copy(alpha = 0.22f), thickness = 0.5.dp)
+                    Text(
+                        text = lastError.message.take(240),
+                        color = colors.textPrimary,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                expanded = false
+                                onClear()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("jarvis_last_error_clear_btn")
+                        ) {
+                            Text(
+                                text = "Clear",
+                                color = colors.dangerRed,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

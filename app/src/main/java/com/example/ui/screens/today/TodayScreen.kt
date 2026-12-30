@@ -124,7 +124,7 @@ fun TodayScreen(
         }
     }
 
-    val today = remember { LocalDate.now() }
+    val today = remember { LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")) }
     val todayStr = remember { today.format(DateTimeFormatter.ISO_LOCAL_DATE) }
     val isToday = (selectedDateStr == todayStr)
 
@@ -140,6 +140,11 @@ fun TodayScreen(
     val isPostSemester = selectedDateStr > semesterEndDate
     val isExamDay = currentDayExams.isNotEmpty()
     val examDatesSet = remember(allExams) { allExams.map { it.date }.toSet() }
+    val upcomingExams = remember(allExams, todayStr) {
+        allExams
+            .filter { it.date >= todayStr }
+            .sortedWith(compareBy({ it.date }, { it.startTime }))
+    }
 
     val dayName = remember(parsedSelectedDate) {
         parsedSelectedDate.format(DateTimeFormatter.ofPattern("EEEE"))
@@ -413,14 +418,26 @@ fun TodayScreen(
                     viewModel.toggleHabitDone(habitId, todayStr, true, false)
                 },
                 onOpenFullSheet = { onOpenFocus(FocusSubTab.HABITS) },
-                onQuickAddFocus = { showUnifiedFocusAddSheet = true }
+                onQuickAddFocus = { showUnifiedFocusAddSheet = true },
+                onOpenTodo = { onOpenFocus(FocusSubTab.TODO) }
             )
         }
 
-        // 3. Holiday Banner (if declared)
-        if (currentHoliday != null) {
+        // 2b. Upcoming Exam Countdown Card (inline expandable Exam Date Sheet)
+        if (upcomingExams.isNotEmpty()) {
             item {
-                val holiday = currentHoliday!!
+                UpcomingExamCountdownCard(
+                    upcomingExams = upcomingExams,
+                    today = today,
+                    onAddExam = { showAddExamDialog = true }
+                )
+            }
+        }
+
+        // 3. Holiday Banner (if declared)
+        val holiday = currentHoliday
+        if (holiday != null) {
+            item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -983,9 +1000,9 @@ fun TodayScreen(
         )
     }
 
-    if (editingSlot != null) {
+    editingSlot?.let { slot ->
         EditSlotDialog(
-            slot = editingSlot!!,
+            slot = slot,
             subjects = subjects,
             onDismissRequest = { editingSlot = null },
             onSaveSlot = { updatedSlot ->

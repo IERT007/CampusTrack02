@@ -120,10 +120,10 @@ fun ActiveSlotCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(colors.surfaceVariant)
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
-                    Text(slot.roomNo, color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    Text(slot.roomNo, color = colors.textSecondary, fontSize = 12.sp)
                 }
             }
 
@@ -131,14 +131,14 @@ fun ActiveSlotCard(
 
             Text(
                 text = slot.subjectName,
-                color = Color.White,
+                color = colors.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
             if (slot.subjectCode.isNotEmpty()) {
                 Text(
                     text = slot.subjectCode,
-                    color = Color(0xFF94A3B8),
+                    color = colors.textSecondary,
                     fontSize = 11.5.sp
                 )
             }
@@ -201,13 +201,13 @@ fun ActiveSlotCard(
                         CaliperHapticManager.tick(context)
                         onStatusSelected(AttendanceStatus.COLLEGE_OFF)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)),
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.2f)),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceVariant),
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.border),
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Off", color = Color(0xFF94A3B8), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    Text("Off", color = colors.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -222,12 +222,13 @@ fun CompletedTrayHeader(
     onToggle: () -> Unit
 ) {
     val context = LocalContext.current
+    val colors = CaliperTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.04f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             .clickable {
                 CaliperSoundManager.playSnap()
                 CaliperHapticManager.tick(context)
@@ -239,41 +240,42 @@ fun CompletedTrayHeader(
     ) {
         Text(
             text = "Completed Today ($count / $total)",
-            color = Color.White,
+            color = colors.textPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold
         )
         Icon(
             imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
             contentDescription = null,
-            tint = Color(0xFF94A3B8)
+            tint = colors.textSecondary
         )
     }
 }
 
 @Composable
 fun HistoricalSlotRow(record: ProcessedSlotRecord) {
+    val colors = CaliperTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.02f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(10.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
-            Text(record.subjectName, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text("${record.time} • ${record.roomNo}", color = Color(0xFF94A3B8), fontSize = 10.sp)
+            Text(record.subjectName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("${record.time} • ${record.roomNo}", color = colors.textSecondary, fontSize = 10.sp)
         }
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color.White.copy(alpha = 0.1f))
+                .background(colors.surfaceVariant)
                 .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
-            Text(record.status.uppercase(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text(record.status.uppercase(), color = colors.textPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

@@ -40,6 +40,8 @@ fun AttendanceTrajectoryWaveChart(
     modifier: Modifier = Modifier,
     height: Dp = 150.dp
 ) {
+    val colors = CaliperTheme.colors
+
     // Generate chronological cumulative progression points
     val trajectoryPoints = remember(logs, overallPercentage) {
         val conductedLogs = logs.filter { it.status == "attended" || it.status == "bunked" }
@@ -76,7 +78,7 @@ fun AttendanceTrajectoryWaveChart(
 
     GlassCard(
         modifier = modifier.fillMaxWidth(),
-        borderColors = listOf(IceBlue.copy(alpha = 0.35f), GlassBorderBottom)
+        borderColors = listOf(colors.primaryAccent.copy(alpha = 0.35f), colors.border)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -89,12 +91,12 @@ fun AttendanceTrajectoryWaveChart(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(IceBlue)
+                            .background(colors.primaryAccent)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "ATTENDANCE TRAJECTORY WAVE",
-                        color = IceBlue,
+                        color = colors.primaryAccent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp
@@ -104,7 +106,7 @@ fun AttendanceTrajectoryWaveChart(
                     text = "Cumulative Progression Trend",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = colors.textPrimary
                 )
             }
 
@@ -112,13 +114,13 @@ fun AttendanceTrajectoryWaveChart(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(VelvetSageEmerald.copy(alpha = 0.12f))
-                    .border(0.5.dp, VelvetSageEmerald.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                    .background(colors.safeGreen.copy(alpha = 0.12f))
+                    .border(0.5.dp, colors.safeGreen.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
                     text = "75% Cutoff Line",
-                    color = VelvetSageEmerald,
+                    color = colors.safeGreen,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -154,7 +156,7 @@ fun AttendanceTrajectoryWaveChart(
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
 
             drawLine(
-                color = VelvetSageEmerald.copy(alpha = 0.65f),
+                color = colors.safeGreen.copy(alpha = 0.65f),
                 start = Offset(0f, thresholdY),
                 end = Offset(width, thresholdY),
                 strokeWidth = 1.5.dp.toPx(),
@@ -192,8 +194,8 @@ fun AttendanceTrajectoryWaveChart(
                     path = fillPath,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            IceBlue.copy(alpha = 0.25f * animProgress),
-                            Color(0x0238BDF8)
+                            colors.primaryAccent.copy(alpha = 0.25f * animProgress),
+                            colors.primaryAccent.copy(alpha = 0.01f)
                         ),
                         startY = topPadding,
                         endY = chartHeight
@@ -205,9 +207,9 @@ fun AttendanceTrajectoryWaveChart(
                     path = wavePath,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            IceBlue.copy(alpha = 0.8f),
-                            SlateTeal,
-                            VelvetSageEmerald
+                            colors.primaryAccent.copy(alpha = 0.8f),
+                            colors.primaryAccent,
+                            colors.safeGreen
                         )
                     ),
                     style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
@@ -219,12 +221,12 @@ fun AttendanceTrajectoryWaveChart(
                 val lastY = getY(trajectoryPoints[lastIdx].toFloat())
 
                 drawCircle(
-                    color = VelvetSageEmerald,
+                    color = colors.safeGreen,
                     radius = 4.5.dp.toPx(),
                     center = Offset(lastX, lastY)
                 )
                 drawCircle(
-                    color = Color.White,
+                    color = colors.surface,
                     radius = 2.dp.toPx(),
                     center = Offset(lastX, lastY)
                 )
@@ -238,9 +240,9 @@ fun AttendanceTrajectoryWaveChart(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Semester Origin", color = ArchitecturalTitanium, fontSize = 10.sp)
-            Text("75% Statutory Cutoff", color = VelvetSageEmerald, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-            Text("Present Day", color = ArchitecturalTitanium, fontSize = 10.sp)
+            Text("Semester Origin", color = colors.textSecondary, fontSize = 10.sp)
+            Text("75% Statutory Cutoff", color = colors.safeGreen, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text("Present Day", color = colors.textSecondary, fontSize = 10.sp)
         }
     }
 }

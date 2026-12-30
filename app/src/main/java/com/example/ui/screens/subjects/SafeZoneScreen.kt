@@ -888,8 +888,7 @@ fun SafeZoneScreen(
         )
     }
 
-    if (subjectToDelete != null) {
-        val sub = subjectToDelete!!
+    subjectToDelete?.let { sub ->
         AlertDialog(
             onDismissRequest = { subjectToDelete = null },
             containerColor = colors.surface,
@@ -917,7 +916,7 @@ fun SafeZoneScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Delete", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Delete", color = MaterialTheme.colorScheme.onError, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -928,8 +927,7 @@ fun SafeZoneScreen(
         )
     }
 
-    if (editingSlotItem != null) {
-        val targetSlot = editingSlotItem!!
+    editingSlotItem?.let { targetSlot ->
         EditSlotDialog(
             slot = targetSlot,
             subjects = subjects,

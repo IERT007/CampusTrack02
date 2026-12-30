@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.util.Log
+import androidx.room.withTransaction
 import com.example.cloud.CloudSyncWorker
 import com.example.cloud.SupabaseSyncManager
 import com.example.data.local.AppDatabase
@@ -20,6 +22,17 @@ class CampusRepository(
 ) {
 
     constructor(db: AppDatabase) : this(null, db)
+
+    companion object {
+        private const val TAG = "CampusRepository"
+        private val VALID_IMPACT_TYPES = setOf(
+            "PRODUCTIVE",
+            "ESSENTIAL",
+            "RECHARGE",
+            "SLEEP",
+            "LEAK"
+        )
+    }
 
     val allSemesters: Flow<List<SemesterEntity>> = db.semesterDao().getAllSemesters()
     val activeSemester: Flow<SemesterEntity?> = db.semesterDao().getActiveSemester()
@@ -45,7 +58,7 @@ class CampusRepository(
     val allJarvisMemories: Flow<List<JarvisMemoryEntity>> = db.jarvisMemoryDao().getAllMemories()
 
     // --- Multi-Semester Profile Operations ---
-    suspend fun ensureDefaultSemesterExists() = withContext(Dispatchers.IO) {
+    private suspend fun ensureDefaultSemesterExistsInternal() {
         val existing = db.semesterDao().getAllSemestersDirect()
         if (existing.isEmpty()) {
             db.semesterDao().insertSemester(
@@ -61,6 +74,10 @@ class CampusRepository(
         } else if (existing.none { it.isActive }) {
             db.semesterDao().switchActiveSemester(existing.first().id)
         }
+    }
+
+    suspend fun ensureDefaultSemesterExists() = withContext(Dispatchers.IO) {
+        ensureDefaultSemesterExistsInternal()
     }
 
     suspend fun createSemester(
@@ -594,7 +611,7 @@ class CampusRepository(
     }
 
     // --- 24-Hour Custom Time Categories CRUD (v2.4.2 / v2.4.3) ---
-    suspend fun ensureDefaultTimeCategoriesExist() = withContext(Dispatchers.IO) {
+    private suspend fun ensureDefaultTimeCategoriesExistInternal() {
         val existing = db.timeCategoryDao().getAllCategoriesDirect()
         if (existing.isEmpty()) {
             db.timeCategoryDao().insertCategoriesIgnore(com.example.domain.FocusLogic.defaultTimeCategories())
@@ -602,6 +619,10 @@ class CampusRepository(
             // Non-destructive upgrade seed for v2.4.3 Recharge / Leisure default tiles
             db.timeCategoryDao().insertCategoriesIgnore(com.example.domain.FocusLogic.defaultRechargeCategories())
         }
+    }
+
+    suspend fun ensureDefaultTimeCategoriesExist() = withContext(Dispatchers.IO) {
+        ensureDefaultTimeCategoriesExistInternal()
     }
 
     suspend fun getAllTimeCategoriesDirect(): List<TimeCategoryEntity> = withContext(Dispatchers.IO) {
@@ -837,7 +858,7 @@ class CampusRepository(
         triggerSilentAutoBackup()
     }
 
-    suspend fun clearAllData(preserveSemesters: Boolean = false) = withContext(Dispatchers.IO) {
+    private suspend fun clearAllDataInternal(preserveSemesters: Boolean = false) {
         db.subjectDao().deleteAllSubjects()
         db.timetableSlotDao().deleteAllSlots()
         db.attendanceLogDao().deleteAllLogs()
@@ -846,6 +867,8 @@ class CampusRepository(
         db.medicalLeaveDao().deleteAllMedicalLeaves()
         db.holidayRangeDao().deleteAllHolidayRanges()
         db.academicTaskDao().deleteAllTasks()
+        db.quickNoteDao().deleteAllNotes()
+        db.customActivityDao().deleteAllActivities()
         db.todoDao().deleteAllTodoTasks()
         db.extraSlotDao().deleteAllExtraSlots()
         db.rescheduleOverrideDao().deleteAllOverrides()
@@ -862,25 +885,38 @@ class CampusRepository(
         }
     }
 
+    suspend fun clearAllData(preserveSemesters: Boolean = false) = withContext(Dispatchers.IO) {
+        clearAllDataInternal(preserveSemesters)
+    }
+
     // --- Silent Auto-Backup Engine (local vault + debounced Supabase WorkManager Cloud Sync) ---
     suspend fun triggerSilentAutoBackup(enqueueCloudSync: Boolean = true) = withContext(Dispatchers.IO) {
         val ctx = context ?: return@withContext
+        val vaultFile = File(ctx.filesDir, "caliper_vault_snapshot.json")
+        val tempFile = File(ctx.filesDir, "caliper_vault_snapshot.tmp")
         try {
             val jsonStr = exportToJson()
-            val vaultFile = File(ctx.filesDir, "caliper_vault_snapshot.json")
-            val tempFile = File(ctx.filesDir, "caliper_vault_snapshot.tmp")
             tempFile.writeText(jsonStr)
-            if (tempFile.exists()) {
-                tempFile.renameTo(vaultFile)
+            if (!tempFile.renameTo(vaultFile)) {
+                Log.w(TAG, "Auto-vault temp rename failed; falling back to copy overwrite.")
+                tempFile.copyTo(vaultFile, overwrite = true)
+                if (!tempFile.delete()) {
+                    Log.w(TAG, "Failed to remove temporary auto-vault file after copy fallback.")
+                }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.e(TAG, "Silent auto-vault backup failed", e)
+            runCatching { tempFile.delete() }
+        }
 
         if (enqueueCloudSync) {
             try {
                 if (SupabaseSyncManager(ctx).isConfigured()) {
                     CloudSyncWorker.enqueueDebouncedSync(ctx)
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to enqueue Supabase cloud sync", e)
+            }
         }
     }
 
@@ -1271,6 +1307,40 @@ class CampusRepository(
         }
         root.put("jarvisMemories", jarvisMemoriesArray)
 
+        // 19. Quick Notes
+        val notesList = db.quickNoteDao().getAllNotes().first()
+        val notesArray = JSONArray()
+        for (n in notesList) {
+            val obj = JSONObject()
+            obj.put("id", n.id)
+            obj.put("title", n.title)
+            obj.put("content", n.content)
+            obj.put("category", n.category)
+            obj.put("subjectCode", n.subjectCode ?: JSONObject.NULL)
+            obj.put("isPinned", n.isPinned)
+            obj.put("timestamp", n.timestamp)
+            notesArray.put(obj)
+        }
+        root.put("quick_notes", notesArray)
+
+        // 20. Custom Activities
+        val activitiesList = db.customActivityDao().getAllActivities().first()
+        val activitiesArray = JSONArray()
+        for (act in activitiesList) {
+            val obj = JSONObject()
+            obj.put("id", act.id)
+            obj.put("date", act.date)
+            obj.put("title", act.title)
+            obj.put("startTime", act.startTime)
+            obj.put("endTime", act.endTime)
+            obj.put("location", act.location)
+            obj.put("status", act.status)
+            obj.put("countsTowardsAttendance", act.countsTowardsAttendance)
+            obj.put("timestamp", act.timestamp)
+            activitiesArray.put(obj)
+        }
+        root.put("custom_activities", activitiesArray)
+
         root.toString(2)
     }
 
@@ -1284,15 +1354,13 @@ class CampusRepository(
                 return@withContext false
             }
 
-            clearAllData(preserveSemesters = false)
-
-            // 0. Semesters
+            // Parse and validate the entire payload in memory BEFORE mutating Room.
+            val semestersToInsert = mutableListOf<SemesterEntity>()
             if (root.has("semesters")) {
                 val array = root.getJSONArray("semesters")
-                val list = mutableListOf<SemesterEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    semestersToInsert.add(
                         SemesterEntity(
                             id = obj.optLong("id", 0L),
                             name = obj.optString("name", "Semester 3 • Tool Engg"),
@@ -1303,17 +1371,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.semesterDao().insertSemesters(list)
             }
-            ensureDefaultSemesterExists()
 
-            // 1. Subjects
+            val subjectsToInsert = mutableListOf<SubjectEntity>()
             if (root.has("subjects")) {
                 val array = root.getJSONArray("subjects")
-                val list = mutableListOf<SubjectEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    subjectsToInsert.add(
                         SubjectEntity(
                             id = obj.optLong("id", 0L),
                             name = obj.getString("name"),
@@ -1328,16 +1393,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.subjectDao().insertSubjects(list)
             }
 
-            // 2. Timetable Slots
+            val slotsToInsert = mutableListOf<TimetableSlotEntity>()
             if (root.has("timetable_slots")) {
                 val array = root.getJSONArray("timetable_slots")
-                val list = mutableListOf<TimetableSlotEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    slotsToInsert.add(
                         TimetableSlotEntity(
                             id = obj.optLong("id", 0L),
                             dayOfWeek = obj.getInt("dayOfWeek"),
@@ -1351,16 +1414,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.timetableSlotDao().insertSlots(list)
             }
 
-            // 3. Attendance Logs
+            val logsToInsert = mutableListOf<AttendanceLogEntity>()
             if (root.has("attendance_logs")) {
                 val array = root.getJSONArray("attendance_logs")
-                val list = mutableListOf<AttendanceLogEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    logsToInsert.add(
                         AttendanceLogEntity(
                             id = obj.optLong("id", 0L),
                             date = obj.getString("date"),
@@ -1375,16 +1436,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.attendanceLogDao().insertLogs(list)
             }
 
-            // 4. Assessments
+            val assessmentsToInsert = mutableListOf<AssessmentEntity>()
             if (root.has("assessments")) {
                 val array = root.getJSONArray("assessments")
-                val list = mutableListOf<AssessmentEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    assessmentsToInsert.add(
                         AssessmentEntity(
                             id = obj.optLong("id", 0L),
                             subjectId = obj.getLong("subjectId"),
@@ -1401,15 +1460,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.assessmentDao().insertAssessments(list)
             }
 
-            // 5. Daily Day Statuses
+            val statusesToInsert = mutableListOf<DailyDayStatusEntity>()
             if (root.has("daily_day_status")) {
                 val array = root.getJSONArray("daily_day_status")
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    db.dailyDayStatusDao().insertOrUpdate(
+                    statusesToInsert.add(
                         DailyDayStatusEntity(
                             date = obj.getString("date"),
                             wentToCollege = obj.optBoolean("wentToCollege", true),
@@ -1420,13 +1478,12 @@ class CampusRepository(
                 }
             }
 
-            // 6. Holiday Ranges
+            val holidaysToInsert = mutableListOf<HolidayRangeEntity>()
             if (root.has("holiday_ranges")) {
                 val array = root.getJSONArray("holiday_ranges")
-                val list = mutableListOf<HolidayRangeEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    holidaysToInsert.add(
                         HolidayRangeEntity(
                             id = obj.optLong("id", 0L),
                             title = obj.getString("title"),
@@ -1437,15 +1494,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.holidayRangeDao().insertHolidayRanges(list)
             }
 
-            // 7. Medical Leaves
+            val leavesToInsert = mutableListOf<MedicalLeaveEntity>()
             if (root.has("medical_leaves")) {
                 val array = root.getJSONArray("medical_leaves")
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    db.medicalLeaveDao().insertMedicalLeave(
+                    leavesToInsert.add(
                         MedicalLeaveEntity(
                             id = obj.optLong("id", 0L),
                             startDate = obj.getString("startDate"),
@@ -1462,13 +1518,12 @@ class CampusRepository(
                 }
             }
 
-            // 8. Academic Tasks
+            val tasksToInsert = mutableListOf<AcademicTaskEntity>()
             if (root.has("academic_tasks")) {
                 val array = root.getJSONArray("academic_tasks")
-                val list = mutableListOf<AcademicTaskEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    tasksToInsert.add(
                         AcademicTaskEntity(
                             id = obj.optLong("id", 0L),
                             description = obj.getString("description"),
@@ -1481,16 +1536,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.academicTaskDao().insertTasks(list)
             }
 
-            // 9. Smart Auto-Prioritized To-Do Tasks
+            val todosToInsert = mutableListOf<TodoTaskEntity>()
             if (root.has("todo_tasks")) {
                 val array = root.getJSONArray("todo_tasks")
-                val list = mutableListOf<TodoTaskEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    todosToInsert.add(
                         TodoTaskEntity(
                             id = obj.optLong("id", 0L),
                             title = obj.getString("title"),
@@ -1506,16 +1559,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.todoDao().insertTodoTasks(list)
             }
 
-            // 10. Extra Slots
+            val extraSlotsToInsert = mutableListOf<ExtraSlotEntity>()
             if (root.has("extra_slots")) {
                 val array = root.getJSONArray("extra_slots")
-                val list = mutableListOf<ExtraSlotEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    extraSlotsToInsert.add(
                         ExtraSlotEntity(
                             id = obj.optLong("id", 0L),
                             date = obj.getString("date"),
@@ -1528,16 +1579,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.extraSlotDao().insertExtraSlots(list)
             }
 
-            // 11. Reschedule Overrides
+            val overridesToInsert = mutableListOf<RescheduleOverrideEntity>()
             if (root.has("reschedule_overrides")) {
                 val array = root.getJSONArray("reschedule_overrides")
-                val list = mutableListOf<RescheduleOverrideEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    overridesToInsert.add(
                         RescheduleOverrideEntity(
                             id = obj.optLong("id", 0L),
                             slotId = obj.getLong("slotId"),
@@ -1549,16 +1598,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.rescheduleOverrideDao().insertOverrides(list)
             }
 
-            // 12. Test Records
+            val testsToInsert = mutableListOf<TestRecordEntity>()
             if (root.has("test_records")) {
                 val array = root.getJSONArray("test_records")
-                val list = mutableListOf<TestRecordEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    testsToInsert.add(
                         TestRecordEntity(
                             id = obj.optLong("id", 0L),
                             subjectId = obj.getLong("subjectId"),
@@ -1571,16 +1618,14 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.testRecordDao().insertTestRecords(list)
             }
 
-            // 13. Semester Exams (backward-compatible: missing in v2.0.x snapshots defaults to empty)
+            val examsToInsert = mutableListOf<ExamEntity>()
             if (root.has("exams")) {
                 val array = root.getJSONArray("exams")
-                val list = mutableListOf<ExamEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    examsToInsert.add(
                         ExamEntity(
                             id = obj.optLong("id", 0L),
                             date = obj.getString("date"),
@@ -1593,17 +1638,15 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.examDao().insertExams(list)
             }
 
-            // 14. Focus Habits (backward-compatible: missing in v2.0.x/v2.1.x defaults to empty)
+            val habitsToInsert = mutableListOf<HabitEntity>()
             if (root.has("habits")) {
                 val array = root.getJSONArray("habits")
-                val list = mutableListOf<HabitEntity>()
                 val fallbackDate = java.time.LocalDate.now().toString()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    habitsToInsert.add(
                         HabitEntity(
                             id = obj.optLong("id", 0L),
                             title = obj.getString("title"),
@@ -1618,10 +1661,9 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.habitDao().insertHabits(list)
             }
 
-            // 15. Focus Habit Logs (supports both camelCase & snake_case keys)
+            val habitLogsToInsert = mutableListOf<HabitLogEntity>()
             val habitLogsKey = when {
                 root.has("habitLogs") -> "habitLogs"
                 root.has("habit_logs") -> "habit_logs"
@@ -1629,10 +1671,9 @@ class CampusRepository(
             }
             if (habitLogsKey != null) {
                 val array = root.getJSONArray(habitLogsKey)
-                val list = mutableListOf<HabitLogEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    habitLogsToInsert.add(
                         HabitLogEntity(
                             id = obj.optLong("id", 0L),
                             habitId = obj.getLong("habitId"),
@@ -1642,10 +1683,9 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.habitLogDao().insertHabitLogs(list)
             }
 
-            // 16. Daily 24-Hour Time Logs (supports both camelCase & snake_case keys)
+            val timeLogsToInsert = mutableListOf<TimeLogEntity>()
             val timeLogsKey = when {
                 root.has("timeLogs") -> "timeLogs"
                 root.has("time_logs") -> "time_logs"
@@ -1653,10 +1693,9 @@ class CampusRepository(
             }
             if (timeLogsKey != null) {
                 val array = root.getJSONArray(timeLogsKey)
-                val list = mutableListOf<TimeLogEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
-                    list.add(
+                    timeLogsToInsert.add(
                         TimeLogEntity(
                             id = obj.optLong("id", 0L),
                             date = obj.getString("date"),
@@ -1667,10 +1706,9 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.timeLogDao().insertTimeLogs(list)
             }
 
-            // 17. Chronological 24-Hour Time Blocks (100% backward-compatible with v2.0.1–v2.4.1 snapshots)
+            val timeBlocksToInsert = mutableListOf<TimeBlockEntity>()
             val timeBlocksKey = when {
                 root.has("timeBlocks") -> "timeBlocks"
                 root.has("time_blocks") -> "time_blocks"
@@ -1678,7 +1716,6 @@ class CampusRepository(
             }
             if (timeBlocksKey != null) {
                 val array = root.getJSONArray(timeBlocksKey)
-                val list = mutableListOf<TimeBlockEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     val isOvernight = obj.optBoolean("isOvernight", false)
@@ -1701,7 +1738,7 @@ class CampusRepository(
                         }
                     }
                     val rawImpact = obj.optString("impactType", "").trim().uppercase()
-                    val resolvedImpact = if (rawImpact in listOf("PRODUCTIVE", "ESSENTIAL", "SLEEP", "LEAK")) {
+                    val resolvedImpact = if (rawImpact in VALID_IMPACT_TYPES) {
                         rawImpact
                     } else {
                         when (bucket.uppercase()) {
@@ -1717,7 +1754,7 @@ class CampusRepository(
                     } else {
                         com.example.domain.FocusLogic.computeDurationMinutes(sMin, eMin, isOvernight)
                     }
-                    list.add(
+                    timeBlocksToInsert.add(
                         TimeBlockEntity(
                             id = obj.optLong("id", 0L),
                             date = obj.getString("date"),
@@ -1734,10 +1771,9 @@ class CampusRepository(
                         )
                     )
                 }
-                if (list.isNotEmpty()) db.timeBlockDao().insertTimeBlocks(list)
             }
 
-            // 17B. Custom Time Categories (v2.4.2; missing in v2.0.1–v2.4.1 snapshots seeds defaults cleanly)
+            val timeCategoriesToInsert = mutableListOf<TimeCategoryEntity>()
             val timeCategoriesKey = when {
                 root.has("timeCategories") -> "timeCategories"
                 root.has("time_categories") -> "time_categories"
@@ -1745,15 +1781,14 @@ class CampusRepository(
             }
             if (timeCategoriesKey != null) {
                 val array = root.getJSONArray(timeCategoriesKey)
-                val list = mutableListOf<TimeCategoryEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     val catName = obj.optString("name", "").trim()
                     if (catName.isNotEmpty()) {
                         val impact = obj.optString("impactType", "ESSENTIAL").uppercase().let {
-                            if (it in listOf("PRODUCTIVE", "ESSENTIAL", "SLEEP", "LEAK")) it else "ESSENTIAL"
+                            if (it in VALID_IMPACT_TYPES) it else "ESSENTIAL"
                         }
-                        list.add(
+                        timeCategoriesToInsert.add(
                             TimeCategoryEntity(
                                 id = obj.optLong("id", 0L),
                                 name = catName,
@@ -1766,11 +1801,9 @@ class CampusRepository(
                         )
                     }
                 }
-                if (list.isNotEmpty()) db.timeCategoryDao().insertCategories(list)
             }
-            ensureDefaultTimeCategoriesExist()
 
-            // 18. Project Jarvis Memories (backward-compatible: missing in v2.0.1–v2.3.0 defaults to empty)
+            val jarvisMemoriesToInsert = mutableListOf<JarvisMemoryEntity>()
             val jarvisMemoriesKey = when {
                 root.has("jarvisMemories") -> "jarvisMemories"
                 root.has("jarvis_memories") -> "jarvis_memories"
@@ -1778,12 +1811,11 @@ class CampusRepository(
             }
             if (jarvisMemoriesKey != null) {
                 val array = root.getJSONArray(jarvisMemoriesKey)
-                val list = mutableListOf<JarvisMemoryEntity>()
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     val text = obj.optString("content", "").trim()
                     if (text.isNotEmpty()) {
-                        list.add(
+                        jarvisMemoriesToInsert.add(
                             JarvisMemoryEntity(
                                 id = obj.optLong("id", 0L),
                                 category = obj.optString("category", "PREFERENCE").ifBlank { "PREFERENCE" },
@@ -1794,49 +1826,116 @@ class CampusRepository(
                         )
                     }
                 }
-                if (list.isNotEmpty()) db.jarvisMemoryDao().insertMemories(list)
             }
 
-            // 19. Schema v2 Preferences (backward-compatible: missing in v2.0.1–v2.2.1 keeps defaults)
+            // 19. Quick Notes (backward-compatible: missing in older snapshots defaults to empty)
+            val quickNotesToInsert = mutableListOf<QuickNoteEntity>()
+            val quickNotesKey = when {
+                root.has("quick_notes") -> "quick_notes"
+                root.has("quickNotes") -> "quickNotes"
+                else -> null
+            }
+            if (quickNotesKey != null) {
+                val array = root.getJSONArray(quickNotesKey)
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    quickNotesToInsert.add(
+                        QuickNoteEntity(
+                            id = obj.optLong("id", 0L),
+                            title = obj.optString("title", ""),
+                            content = obj.optString("content", ""),
+                            category = obj.optString("category", "General").ifBlank { "General" },
+                            subjectCode = if (obj.isNull("subjectCode")) null else obj.optString("subjectCode").ifBlank { null },
+                            isPinned = obj.optBoolean("isPinned", false),
+                            timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+
+            // 20. Custom Activities (backward-compatible: missing in older snapshots defaults to empty)
+            val customActivitiesToInsert = mutableListOf<CustomActivityEntity>()
+            val customActivitiesKey = when {
+                root.has("custom_activities") -> "custom_activities"
+                root.has("customActivities") -> "customActivities"
+                else -> null
+            }
+            if (customActivitiesKey != null) {
+                val array = root.getJSONArray(customActivitiesKey)
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    customActivitiesToInsert.add(
+                        CustomActivityEntity(
+                            id = obj.optLong("id", 0L),
+                            date = obj.getString("date"),
+                            title = obj.getString("title"),
+                            startTime = obj.optString("startTime", ""),
+                            endTime = obj.optString("endTime", ""),
+                            location = obj.optString("location", ""),
+                            status = obj.optString("status", "attended").ifBlank { "attended" },
+                            countsTowardsAttendance = obj.optBoolean("countsTowardsAttendance", false),
+                            timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+
+            // Read optional Schema v2 preferences before DB transaction
+            val parsedStudyGoal = if (root.has("dailyStudyGoalMinutes") && !root.isNull("dailyStudyGoalMinutes")) {
+                root.optInt("dailyStudyGoalMinutes", com.example.data.DataStoreManager.DEFAULT_DAILY_STUDY_GOAL_MINUTES)
+            } else null
+            val parsedRechargeBudget = if (root.has("dailyRechargeBudgetMinutes") && !root.isNull("dailyRechargeBudgetMinutes")) {
+                root.optInt("dailyRechargeBudgetMinutes", com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES)
+            } else {
+                com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES
+            }
+            val parsedEodEnabled = if (root.has("eodReminderEnabled") && !root.isNull("eodReminderEnabled")) {
+                root.optBoolean("eodReminderEnabled", com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_ENABLED)
+            } else null
+            val parsedEodTime = if (root.has("eodReminderTime") && !root.isNull("eodReminderTime")) {
+                root.optString("eodReminderTime", com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_TIME)
+            } else null
+
+            // Atomically replace all Room tables inside a single transaction.
+            db.withTransaction {
+                clearAllDataInternal(preserveSemesters = false)
+
+                if (semestersToInsert.isNotEmpty()) db.semesterDao().insertSemesters(semestersToInsert)
+                ensureDefaultSemesterExistsInternal()
+
+                if (subjectsToInsert.isNotEmpty()) db.subjectDao().insertSubjects(subjectsToInsert)
+                if (slotsToInsert.isNotEmpty()) db.timetableSlotDao().insertSlots(slotsToInsert)
+                if (logsToInsert.isNotEmpty()) db.attendanceLogDao().insertLogs(logsToInsert)
+                if (assessmentsToInsert.isNotEmpty()) db.assessmentDao().insertAssessments(assessmentsToInsert)
+                statusesToInsert.forEach { db.dailyDayStatusDao().insertOrUpdate(it) }
+                if (holidaysToInsert.isNotEmpty()) db.holidayRangeDao().insertHolidayRanges(holidaysToInsert)
+                leavesToInsert.forEach { db.medicalLeaveDao().insertMedicalLeave(it) }
+                if (tasksToInsert.isNotEmpty()) db.academicTaskDao().insertTasks(tasksToInsert)
+                if (todosToInsert.isNotEmpty()) db.todoDao().insertTodoTasks(todosToInsert)
+                if (extraSlotsToInsert.isNotEmpty()) db.extraSlotDao().insertExtraSlots(extraSlotsToInsert)
+                if (overridesToInsert.isNotEmpty()) db.rescheduleOverrideDao().insertOverrides(overridesToInsert)
+                if (testsToInsert.isNotEmpty()) db.testRecordDao().insertTestRecords(testsToInsert)
+                if (examsToInsert.isNotEmpty()) db.examDao().insertExams(examsToInsert)
+                if (habitsToInsert.isNotEmpty()) db.habitDao().insertHabits(habitsToInsert)
+                if (habitLogsToInsert.isNotEmpty()) db.habitLogDao().insertHabitLogs(habitLogsToInsert)
+                if (timeLogsToInsert.isNotEmpty()) db.timeLogDao().insertTimeLogs(timeLogsToInsert)
+                if (timeBlocksToInsert.isNotEmpty()) db.timeBlockDao().insertTimeBlocks(timeBlocksToInsert)
+                if (timeCategoriesToInsert.isNotEmpty()) db.timeCategoryDao().insertCategories(timeCategoriesToInsert)
+                ensureDefaultTimeCategoriesExistInternal()
+                if (jarvisMemoriesToInsert.isNotEmpty()) db.jarvisMemoryDao().insertMemories(jarvisMemoriesToInsert)
+                if (quickNotesToInsert.isNotEmpty()) db.quickNoteDao().insertNotes(quickNotesToInsert)
+                if (customActivitiesToInsert.isNotEmpty()) db.customActivityDao().insertActivities(customActivitiesToInsert)
+            }
+
+            // Apply Schema v2 preferences only after the Room transaction succeeds.
             val ctx = context
             if (ctx != null) {
                 val ds = com.example.data.DataStoreManager(ctx)
-                if (root.has("dailyStudyGoalMinutes") && !root.isNull("dailyStudyGoalMinutes")) {
-                    ds.setDailyStudyGoalMinutes(
-                        root.optInt(
-                            "dailyStudyGoalMinutes",
-                            com.example.data.DataStoreManager.DEFAULT_DAILY_STUDY_GOAL_MINUTES
-                        )
-                    )
-                }
-                if (root.has("dailyRechargeBudgetMinutes") && !root.isNull("dailyRechargeBudgetMinutes")) {
-                    ds.setDailyRechargeBudgetMinutes(
-                        root.optInt(
-                            "dailyRechargeBudgetMinutes",
-                            com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES
-                        )
-                    )
-                } else {
-                    ds.setDailyRechargeBudgetMinutes(
-                        com.example.data.DataStoreManager.DEFAULT_DAILY_RECHARGE_BUDGET_MINUTES
-                    )
-                }
-                if (root.has("eodReminderEnabled") && !root.isNull("eodReminderEnabled")) {
-                    ds.setEodReminderEnabled(
-                        root.optBoolean(
-                            "eodReminderEnabled",
-                            com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_ENABLED
-                        )
-                    )
-                }
-                if (root.has("eodReminderTime") && !root.isNull("eodReminderTime")) {
-                    ds.setEodReminderTime(
-                        root.optString(
-                            "eodReminderTime",
-                            com.example.data.DataStoreManager.DEFAULT_EOD_REMINDER_TIME
-                        )
-                    )
-                }
+                if (parsedStudyGoal != null) ds.setDailyStudyGoalMinutes(parsedStudyGoal)
+                ds.setDailyRechargeBudgetMinutes(parsedRechargeBudget)
+                if (parsedEodEnabled != null) ds.setEodReminderEnabled(parsedEodEnabled)
+                if (parsedEodTime != null) ds.setEodReminderTime(parsedEodTime)
+
                 val restoredEnabled = ds.getEodReminderEnabledDirect()
                 val restoredTime = ds.getEodReminderTimeDirect()
                 if (restoredEnabled) {
@@ -1848,7 +1947,8 @@ class CampusRepository(
 
             triggerSilentAutoBackup(enqueueCloudSync = triggerCloudSync)
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "Backup import failed; database unchanged", e)
             false
         }
     }

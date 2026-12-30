@@ -40,11 +40,14 @@ import com.example.ui.theme.MyApplicationTheme
 class AssistantOverlayActivity : ComponentActivity() {
 
     private val autoListenState = mutableStateOf(false)
+    private val autoListenRequestId = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        autoListenState.value = shouldAutoListen(intent)
+        val listen = shouldAutoListen(intent)
+        autoListenState.value = listen
+        if (listen) autoListenRequestId.value += 1
 
         setContent {
             val viewModel: MainViewModel = viewModel()
@@ -95,6 +98,7 @@ class AssistantOverlayActivity : ComponentActivity() {
                         JarvisAssistantSheetContent(
                             viewModel = viewModel,
                             autoStartListening = autoListenState.value,
+                            autoListenRequestId = autoListenRequestId.value,
                             onDismiss = {
                                 viewModel.stopJarvisSpeech()
                                 finish()
@@ -117,7 +121,9 @@ class AssistantOverlayActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        autoListenState.value = shouldAutoListen(intent)
+        val listen = shouldAutoListen(intent)
+        autoListenState.value = listen
+        if (listen) autoListenRequestId.value += 1
     }
 
     private fun shouldAutoListen(intent: Intent?): Boolean {

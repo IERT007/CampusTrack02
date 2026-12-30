@@ -6,35 +6,41 @@ import android.content.Intent
 import com.example.data.DataStoreManager
 import com.example.data.local.AppDatabase
 import com.example.domain.FocusLogic
-import com.example.domain.TimeLogBucket
+import com.example.domain.TimeImpactType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /**
  * EodCheckInReceiver — Daily End-of-Day Habit & Time-Log Check-In Engine (v2.3.0).
- * Queries Room DB for today's remaining scheduled habits and logged Self-Study + Skills duration,
+ * Queries Room DB for today's remaining scheduled habits and logged productive duration,
  * posts a clean evening summary notification deep-linking to the Focus tab, and reschedules tomorrow.
  */
 class EodCheckInReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        val appContext = context.applicationContext
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                NotificationHelper.createNotificationChannels(context)
-                val dataStore = DataStoreManager(context)
-                val isEnabled = dataStore.getEodReminderEnabledDirect()
-                val timeHHmm = dataStore.getEodReminderTimeDirect()
+                withTimeout(8_000L) {
+                    NotificationHelper.createNotificationChannels(appContext)
+                    val dataStore = DataStoreManager(appContext)
+                    val isEnabled = dataStore.getEodReminderEnabledDirect()
+                    val timeHHmm = dataStore.getEodReminderTimeDirect()
 
-                if (isEnabled) {
-                    val (title, body) = buildEodCheckInContent(context)
-                    NotificationHelper.showEodCheckInNotification(context, title, body)
-                    NotificationHelper.scheduleDailyEodCheckIn(context, timeHHmm, forceTomorrow = true)
+                    if (isEnabled) {
+                        val (title, body) = buildEodCheckInContent(appContext)
+                        NotificationHelper.showEodCheckInNotification(appContext, title, body)
+                        NotificationHelper.scheduleDailyEodCheckIn(appContext, timeHHmm, forceTomorrow = true)
+                    }
                 }
+            } catch (_: TimeoutCancellationException) {
             } catch (_: Exception) {
             } finally {
                 pendingResult.finish()
@@ -64,23 +70,23 @@ class EodCheckInReceiver : BroadcastReceiver() {
             }
 
             val remainingHabits = (scheduledTotal - scheduledDone).coerceAtLeast(0)
-            val studyAndSkillsMinutes = timeBlocks
-                .filter { it.bucket == TimeLogBucket.SELF_STUDY.key || it.bucket == TimeLogBucket.SKILLS.key }
-                .sumOf { (it.endMinute - it.startMinute).coerceAtLeast(0) }
-            val studyLabel = FocusLogic.formatHoursDecimal(studyAndSkillsMinutes)
+            val productiveMinutes = timeBlocks
+                .filter { FocusLogic.resolveImpactType(it) == TimeImpactType.PRODUCTIVE }
+                .sumOf { FocusLogic.resolveDurationMinutes(it) }
+            val studyLabel = FocusLogic.formatHoursDecimal(productiveMinutes)
 
             val title = "Evening Focus Check-In"
             val body = when {
                 scheduledTotal > 0 && remainingHabits == 0 ->
-                    "All habits complete today • $studyLabel Study logged."
+                    "All habits complete today • $studyLabel Productive logged."
                 remainingHabits == 1 ->
-                    "1 habit left today • $studyLabel Study logged. Tap to log your evening blocks."
+                    "1 habit left today • $studyLabel Productive logged. Tap to log your evening blocks."
                 remainingHabits > 1 ->
-                    "$remainingHabits habits left today • $studyLabel Study logged. Tap to log your evening blocks."
-                studyAndSkillsMinutes > 0 ->
-                    "$studyLabel Study logged today. Tap to wrap up your evening time blocks."
+                    "$remainingHabits habits left today • $studyLabel Productive logged. Tap to log your evening blocks."
+                productiveMinutes > 0 ->
+                    "$studyLabel Productive logged today. Tap to wrap up your evening time blocks."
                 else ->
-                    "0.0h Study logged today. Tap to record your evening focus blocks."
+                    "0.0h Productive logged today. Tap to record your evening focus blocks."
             }
             return title to body
         }

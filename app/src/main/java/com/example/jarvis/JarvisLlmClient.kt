@@ -1,6 +1,9 @@
 package com.example.jarvis
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,16 +24,39 @@ import java.net.URLEncoder
  */
 class JarvisLlmClient {
 
-    suspend fun testProvider(config: ProviderConfig): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun testProviderDetailed(config: ProviderConfig): JarvisLlmResult = withContext(Dispatchers.IO) {
         if (!config.hasKey) {
-            return@withContext false to "Enter an API key first"
+            val msg = "Enter an API key first"
+            return@withContext JarvisLlmResult(
+                success = false,
+                content = "",
+                usedProvider = config.provider,
+                errorMessage = msg,
+                lastError = LastAiError(config.provider.displayName, null, msg)
+            )
         }
         val res = callSingleProvider(
             config = config,
             systemPrompt = "You are a connectivity test responder. Reply with strictly OK.",
-            messages = listOf(JarvisLlmMessage(role = "user", content = "Ping"))
+            messages = listOf(JarvisLlmMessage(role = "user", content = "Ping")),
+            maxTokens = 256
         )
-        if (res.success) {
+        if (res.success && res.content.isNotBlank()) {
+            res.copy(usedProvider = config.provider)
+        } else {
+            val msg = sanitizeErrorMessage(res.errorMessage ?: "Connection failed", config.apiKey)
+            res.copy(
+                success = false,
+                usedProvider = config.provider,
+                errorMessage = msg,
+                lastError = LastAiError(config.provider.displayName, res.httpStatusCode, msg)
+            )
+        }
+    }
+
+    suspend fun testProvider(config: ProviderConfig): Pair<Boolean, String> {
+        val res = testProviderDetailed(config)
+        return if (res.success) {
             true to "Connected (${config.effectiveModel})"
         } else {
             false to (res.errorMessage ?: "Connection failed")
@@ -42,19 +68,32 @@ class JarvisLlmClient {
         systemPrompt: String,
         messages: List<JarvisLlmMessage>,
         temperature: Double = 0.4,
-        maxTokens: Int = 900,
+        maxTokens: Int = DEFAULT_CHAT_MAX_TOKENS,
         forcedProvider: JarvisProvider? = null
     ): JarvisLlmResult = withContext(Dispatchers.IO) {
         if (forcedProvider != null) {
             val forcedConfig = vault.providers[forcedProvider]
             if (forcedConfig == null || !forcedConfig.hasKey) {
+                val msg = "${forcedProvider.displayName} API key is not configured in Jarvis API Vault."
                 return@withContext JarvisLlmResult(
                     success = false,
                     content = "",
                     usedProvider = forcedProvider,
-                    errorMessage = "${forcedProvider.displayName} API key is not configured in Jarvis API Vault."
+                    errorMessage = msg,
+                    lastError = LastAiError(forcedProvider.displayName, null, msg)
                 )
             }
+            if (!forcedConfig.enabled) {
+                val msg = "${forcedProvider.displayName} is disabled in Jarvis API Vault. Enable it to run this request."
+                return@withContext JarvisLlmResult(
+                    success = false,
+                    content = "",
+                    usedProvider = forcedProvider,
+                    errorMessage = msg,
+                    lastError = LastAiError(forcedProvider.displayName, null, msg)
+                )
+            }
+            currentCoroutineContext().ensureActive()
             val attempt = callSingleProvider(
                 config = forcedConfig,
                 systemPrompt = systemPrompt,
@@ -62,13 +101,20 @@ class JarvisLlmClient {
                 temperature = temperature,
                 maxTokens = maxTokens
             )
-            return@withContext if (attempt.success && attempt.content.isNotBlank()) {
-                attempt.copy(usedProvider = forcedConfig.provider, wasFallback = false)
+            val cleaned = stripThinkTags(attempt.content)
+            return@withContext if (attempt.success && cleaned.isNotBlank() && !cleaned.equals("null", ignoreCase = true)) {
+                attempt.copy(content = cleaned, usedProvider = forcedConfig.provider, wasFallback = false)
             } else {
+                val msg = sanitizeErrorMessage(
+                    attempt.errorMessage ?: "Empty response from ${forcedProvider.displayName}",
+                    forcedConfig.apiKey
+                )
                 attempt.copy(
                     success = false,
+                    content = "",
                     usedProvider = forcedConfig.provider,
-                    errorMessage = attempt.errorMessage ?: "${forcedProvider.displayName} failed"
+                    errorMessage = msg,
+                    lastError = LastAiError(forcedConfig.provider.displayName, attempt.httpStatusCode, msg)
                 )
             }
         }
@@ -93,15 +139,18 @@ class JarvisLlmClient {
 
         val candidates = orderedProviders.filter { it.enabled && it.hasKey }
         if (candidates.isEmpty()) {
+            val msg = "No active API key found. Open Settings → Jarvis AI & API Vault and add a key for Gemini, OpenRouter, NVIDIA NIM, or DeepSeek."
             return@withContext JarvisLlmResult(
                 success = false,
                 content = "",
-                errorMessage = "No active API key found. Open Settings → Jarvis AI & API Vault and add a key for Gemini, OpenRouter, NVIDIA NIM, or DeepSeek."
+                errorMessage = msg
             )
         }
 
         val failures = mutableListOf<String>()
+        var lastError: LastAiError? = null
         for ((index, config) in candidates.withIndex()) {
+            currentCoroutineContext().ensureActive()
             val isFallbackAttempt = (config.provider != primary) || index > 0
             val attempt = callSingleProvider(
                 config = config,
@@ -110,13 +159,26 @@ class JarvisLlmClient {
                 temperature = temperature,
                 maxTokens = maxTokens
             )
-            if (attempt.success && attempt.content.isNotBlank()) {
+            currentCoroutineContext().ensureActive()
+            val cleaned = stripThinkTags(attempt.content)
+            if (attempt.success && cleaned.isNotBlank() && !cleaned.equals("null", ignoreCase = true)) {
                 return@withContext attempt.copy(
+                    content = cleaned,
                     usedProvider = config.provider,
-                    wasFallback = isFallbackAttempt
+                    wasFallback = isFallbackAttempt,
+                    lastError = lastError
                 )
             } else {
-                failures.add("${config.provider.displayName}: ${attempt.errorMessage ?: "Failed"}")
+                val safeErr = sanitizeErrorMessage(
+                    attempt.errorMessage ?: "Empty response from ${config.provider.displayName}",
+                    config.apiKey
+                )
+                lastError = LastAiError(
+                    providerName = config.provider.displayName,
+                    httpStatusCode = attempt.httpStatusCode,
+                    message = safeErr
+                )
+                failures.add("${config.provider.displayName}: $safeErr")
                 if (!vault.autoFallbackEnabled) break
             }
         }
@@ -124,7 +186,9 @@ class JarvisLlmClient {
         JarvisLlmResult(
             success = false,
             content = "",
-            errorMessage = failures.joinToString(" • ").ifBlank { "All configured AI providers failed." }
+            errorMessage = failures.joinToString(" • ").ifBlank { "All configured AI providers failed." },
+            httpStatusCode = lastError?.httpStatusCode,
+            lastError = lastError
         )
     }
 
@@ -133,7 +197,7 @@ class JarvisLlmClient {
         systemPrompt: String,
         messages: List<JarvisLlmMessage>,
         temperature: Double = 0.4,
-        maxTokens: Int = 900
+        maxTokens: Int = DEFAULT_CHAT_MAX_TOKENS
     ): JarvisLlmResult {
         return try {
             when (config.provider) {
@@ -167,12 +231,14 @@ class JarvisLlmClient {
                     maxTokens = maxTokens
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             JarvisLlmResult(
                 success = false,
                 content = "",
                 usedProvider = config.provider,
-                errorMessage = e.localizedMessage?.take(120) ?: "Network error"
+                errorMessage = sanitizeErrorMessage(e.localizedMessage ?: "Network error", config.apiKey)
             )
         }
     }
@@ -182,11 +248,10 @@ class JarvisLlmClient {
         systemPrompt: String,
         messages: List<JarvisLlmMessage>,
         temperature: Double = 0.4,
-        maxTokens: Int = 900
+        maxTokens: Int = DEFAULT_CHAT_MAX_TOKENS
     ): JarvisLlmResult {
         val encodedModel = URLEncoder.encode(config.effectiveModel, "UTF-8")
-        val encodedKey = URLEncoder.encode(config.apiKey.trim(), "UTF-8")
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent?key=$encodedKey"
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent"
 
         val body = JSONObject().apply {
             put("system_instruction", JSONObject().apply {
@@ -208,36 +273,48 @@ class JarvisLlmClient {
             })
         }
 
-        val (code, responseText) = postJson(endpoint, body.toString(), emptyMap())
+        val headers = mapOf("x-goog-api-key" to config.apiKey.trim())
+        val (code, responseText) = postJson(endpoint, body.toString(), headers)
         if (code !in 200..299) {
             return JarvisLlmResult(
                 success = false,
                 content = "",
                 usedProvider = config.provider,
-                errorMessage = extractErrorMessage(code, responseText)
+                httpStatusCode = code,
+                errorMessage = extractErrorMessage(code, responseText, config.apiKey)
             )
         }
 
         val json = JSONObject(responseText)
+        val promptBlockReason = optStringSafe(json.optJSONObject("promptFeedback"), "blockReason")
         val candidates = json.optJSONArray("candidates")
         val first = candidates?.optJSONObject(0)
+        val finishReason = optStringSafe(first, "finishReason")
         val parts = first?.optJSONObject("content")?.optJSONArray("parts")
         val sb = StringBuilder()
         if (parts != null) {
             for (i in 0 until parts.length()) {
-                val partText = parts.optJSONObject(i)?.optString("text").orEmpty()
-                if (partText.isNotEmpty()) sb.append(partText)
+                val partObj = parts.optJSONObject(i)
+                val partText = optStringSafe(partObj, "text")
+                if (!partText.isNullOrBlank()) sb.append(partText)
             }
         }
-        val text = sb.toString().trim()
-        return if (text.isNotEmpty()) {
-            JarvisLlmResult(success = true, content = text, usedProvider = config.provider)
+        val text = stripThinkTags(sb.toString())
+        return if (text.isNotBlank()) {
+            JarvisLlmResult(success = true, content = text, usedProvider = config.provider, httpStatusCode = code)
         } else {
+            val diag = when {
+                promptBlockReason != null -> "Gemini blocked prompt (blockReason=$promptBlockReason)"
+                finishReason != null && !finishReason.equals("STOP", ignoreCase = true) ->
+                    "Gemini returned no text (finishReason=$finishReason)"
+                else -> "Empty response from Gemini"
+            }
             JarvisLlmResult(
                 success = false,
                 content = "",
                 usedProvider = config.provider,
-                errorMessage = "Empty response from Gemini"
+                httpStatusCode = code,
+                errorMessage = diag
             )
         }
     }
@@ -248,7 +325,7 @@ class JarvisLlmClient {
         systemPrompt: String,
         messages: List<JarvisLlmMessage>,
         temperature: Double = 0.4,
-        maxTokens: Int = 900,
+        maxTokens: Int = DEFAULT_CHAT_MAX_TOKENS,
         extraHeaders: Map<String, String> = emptyMap()
     ): JarvisLlmResult {
         val msgArray = JSONArray().apply {
@@ -280,26 +357,33 @@ class JarvisLlmClient {
                 success = false,
                 content = "",
                 usedProvider = config.provider,
-                errorMessage = extractErrorMessage(code, responseText)
+                httpStatusCode = code,
+                errorMessage = extractErrorMessage(code, responseText, config.apiKey)
             )
         }
 
         val json = JSONObject(responseText)
-        val choices = json.optJSONArray("choices")
-        val content = choices?.optJSONObject(0)
-            ?.optJSONObject("message")
-            ?.optString("content")
-            .orEmpty()
-            .trim()
+        val firstChoice = json.optJSONArray("choices")?.optJSONObject(0)
+        val finishReason = optStringSafe(firstChoice, "finish_reason")
+        val messageObj = firstChoice?.optJSONObject("message")
+        val content = extractOpenAiMessageText(messageObj)
 
-        return if (content.isNotEmpty()) {
-            JarvisLlmResult(success = true, content = content, usedProvider = config.provider)
+        return if (content.isNotBlank()) {
+            JarvisLlmResult(success = true, content = content, usedProvider = config.provider, httpStatusCode = code)
         } else {
+            val diag = when {
+                finishReason.equals("length", ignoreCase = true) ->
+                    "${config.provider.displayName} hit token limit before producing text (finish_reason=length)"
+                finishReason != null && !finishReason.equals("stop", ignoreCase = true) ->
+                    "${config.provider.displayName} returned empty content (finish_reason=$finishReason)"
+                else -> "Empty or null response from ${config.provider.displayName}"
+            }
             JarvisLlmResult(
                 success = false,
                 content = "",
                 usedProvider = config.provider,
-                errorMessage = "Empty response from ${config.provider.displayName}"
+                httpStatusCode = code,
+                errorMessage = diag
             )
         }
     }
@@ -314,8 +398,8 @@ class JarvisLlmClient {
             val url = URL(endpoint)
             connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 20_000
-                readTimeout = 35_000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 doOutput = true
                 doInput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -341,26 +425,130 @@ class JarvisLlmClient {
         }
     }
 
-    private fun extractErrorMessage(httpCode: Int, rawBody: String): String {
+    private fun extractErrorMessage(httpCode: Int, rawBody: String, apiKeyToRedact: String = ""): String {
         val parsed = try {
             val obj = JSONObject(rawBody)
-            obj.optJSONObject("error")?.optString("message")
-                ?.takeIf { it.isNotBlank() }
-                ?: obj.optString("message").takeIf { it.isNotBlank() }
-                ?: obj.optString("detail").takeIf { it.isNotBlank() }
+            optStringSafe(obj.optJSONObject("error"), "message")
+                ?: optStringSafe(obj, "message")
+                ?: optStringSafe(obj, "detail")
         } catch (_: Exception) {
             null
         }
+        val cleanParsed = parsed?.let { sanitizeErrorMessage(it, apiKeyToRedact) }
         val suffix = when (httpCode) {
             401, 403 -> "Invalid or unauthorized API key"
             429 -> "Rate limited (HTTP 429)"
             in 500..599 -> "Provider server error (HTTP $httpCode)"
-            else -> parsed?.take(90) ?: "HTTP $httpCode"
+            else -> cleanParsed?.take(180) ?: "HTTP $httpCode"
         }
-        return if (parsed != null && httpCode !in listOf(401, 403, 429)) {
-            "HTTP $httpCode: ${parsed.take(90)}"
+        return if (!cleanParsed.isNullOrBlank() && httpCode !in listOf(401, 403, 429)) {
+            "HTTP $httpCode: ${cleanParsed.take(180)}"
         } else {
             suffix
+        }
+    }
+
+    companion object {
+        const val DEFAULT_CHAT_MAX_TOKENS = 2048
+        const val DEEP_AUDIT_MAX_TOKENS = 2500
+        private const val CONNECT_TIMEOUT_MS = 20_000
+        private const val READ_TIMEOUT_MS = 45_000
+        private const val MAX_ERROR_LEN = 240
+
+        private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+        private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
+        private val BEARER_TOKEN_REGEX = Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]{8,}")
+        private val KEY_PARAM_REGEX = Regex("(?i)(key|api_key|token|x-goog-api-key)([=:]\\s*)[A-Za-z0-9._\\-]{6,}")
+
+        /**
+         * Safely reads a string field from JSONObject, returning null when the key is missing,
+         * explicitly JSON null, blank, or literal "null".
+         */
+        fun optStringSafe(obj: JSONObject?, key: String): String? {
+            if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+            val raw = obj.opt(key)
+            val str = raw as? String ?: return null
+            val trimmed = str.trim()
+            return if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) null else trimmed
+        }
+
+        fun stripThinkTags(raw: String): String {
+            return raw
+                .replace(THINK_BLOCK_REGEX, " ")
+                .replace(UNCLOSED_THINK_REGEX, " ")
+                .trim()
+        }
+
+        /**
+         * Extracts text from OpenAI-compatible `choices[0].message`:
+         * - Handles null/missing/literal-"null" `content`
+         * - Handles array-typed multimodal `content` parts
+         * - Falls back to `reasoning_content` then `reasoning` when `content` is empty/null
+         * - Strips `<think>...</think>` blocks cleanly
+         */
+        fun extractOpenAiMessageText(messageObj: JSONObject?): String {
+            if (messageObj == null) return ""
+            val primaryContent = if (messageObj.has("content") && !messageObj.isNull("content")) {
+                when (val raw = messageObj.opt("content")) {
+                    is String -> {
+                        val trimmed = raw.trim()
+                        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) "" else trimmed
+                    }
+                    is JSONArray -> {
+                        val sb = StringBuilder()
+                        for (i in 0 until raw.length()) {
+                            val elem = raw.opt(i)
+                            when (elem) {
+                                is JSONObject -> {
+                                    val partText = optStringSafe(elem, "text")
+                                    if (!partText.isNullOrBlank()) {
+                                        if (sb.isNotEmpty()) sb.append('\n')
+                                        sb.append(partText)
+                                    }
+                                }
+                                is String -> {
+                                    val t = elem.trim()
+                                    if (t.isNotEmpty() && !t.equals("null", ignoreCase = true)) {
+                                        if (sb.isNotEmpty()) sb.append('\n')
+                                        sb.append(t)
+                                    }
+                                }
+                            }
+                        }
+                        sb.toString().trim()
+                    }
+                    else -> ""
+                }
+            } else {
+                ""
+            }
+
+            val cleanedPrimary = stripThinkTags(primaryContent)
+            if (cleanedPrimary.isNotBlank() && !cleanedPrimary.equals("null", ignoreCase = true)) {
+                return cleanedPrimary
+            }
+
+            val reasoningFallback = optStringSafe(messageObj, "reasoning_content")
+                ?: optStringSafe(messageObj, "reasoning")
+                ?: return ""
+            val cleanedReasoning = stripThinkTags(reasoningFallback)
+            return if (cleanedReasoning.equals("null", ignoreCase = true)) "" else cleanedReasoning
+        }
+
+        fun sanitizeErrorMessage(raw: String, apiKeyToRedact: String = ""): String {
+            var sanitized = raw.trim()
+            if (sanitized.isEmpty() || sanitized.equals("null", ignoreCase = true)) {
+                return "Unknown provider error"
+            }
+            val cleanKey = apiKeyToRedact.trim()
+            if (cleanKey.length >= 6) {
+                sanitized = sanitized.replace(cleanKey, "[REDACTED]")
+            }
+            sanitized = sanitized
+                .replace(BEARER_TOKEN_REGEX, "$1[REDACTED]")
+                .replace(KEY_PARAM_REGEX, "$1$2[REDACTED]")
+                .replace(Regex("\\s+"), " ")
+            return sanitized.take(MAX_ERROR_LEN)
         }
     }
 }

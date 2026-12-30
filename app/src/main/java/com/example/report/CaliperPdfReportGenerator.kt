@@ -555,8 +555,9 @@ object CaliperPdfReportGenerator {
         private fun startNewPage(drawContinuationHeader: Boolean) {
             pageNumber++
             val info = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-            currentPage = document.startPage(info)
-            canvas = currentPage!!.canvas
+            val page = document.startPage(info)
+            currentPage = page
+            canvas = page.canvas
             y = TOP_START_Y
 
             if (drawContinuationHeader) {

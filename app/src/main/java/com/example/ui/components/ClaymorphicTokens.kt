@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
@@ -11,6 +12,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.CaliperTheme
 
 data class Shadow(
     val radius: Dp,
@@ -79,53 +81,63 @@ fun Modifier.claymorphicSurface(
     elevation: Dp = 6.dp,
     shape: Shape = RoundedCornerShape(16.dp),
     isPressed: Boolean = false
-): Modifier = this.then(
+): Modifier = composed {
+    val colors = CaliperTheme.colors
+    val shadowBase = colors.textPrimary.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+    val shadowColor = if (colors.isDark) Color.Black.copy(alpha = 0.45f) else shadowBase
+    val highlightColor = colors.border
+    val surfaceFill = if (isPressed) {
+        colors.surfaceVariant
+    } else {
+        colors.surface
+    }
+
     if (isPressed) {
-        Modifier
-            .background(color = Color(0xFF111622).copy(alpha = 0.6f), shape = shape)
+        this
+            .background(color = surfaceFill, shape = shape)
             .innerShadow(
                 shape = shape,
                 shadow = Shadow(
                     radius = 4.dp,
                     spread = 1.dp,
-                    color = Color.Black.copy(alpha = 0.5f),
+                    color = shadowColor,
                     offset = DpOffset(0.dp, 2.dp)
                 )
             )
             .border(
                 width = 0.5.dp,
                 brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.08f), Color.Transparent)
+                    listOf(highlightColor, Color.Transparent)
                 ),
                 shape = shape
             )
     } else {
-        Modifier
+        this
             .dropShadow(
                 shape = shape,
                 shadow = Shadow(
                     radius = elevation * 2,
                     spread = 0.dp,
-                    color = Color.Black.copy(alpha = 0.45f),
+                    color = shadowColor,
                     offset = DpOffset(0.dp, elevation / 2)
                 )
             )
-            .background(color = Color(0xFF111622).copy(alpha = 0.75f), shape = shape)
+            .background(color = surfaceFill, shape = shape)
             .innerShadow(
                 shape = shape,
                 shadow = Shadow(
                     radius = 2.dp,
                     spread = 0.5.dp,
-                    color = Color.White.copy(alpha = 0.08f),
+                    color = highlightColor,
                     offset = DpOffset(0.dp, 1.dp)
                 )
             )
             .border(
                 width = 0.5.dp,
                 brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.02f))
+                    listOf(colors.border, colors.border.copy(alpha = 0.2f))
                 ),
                 shape = shape
             )
     }
-)
+}

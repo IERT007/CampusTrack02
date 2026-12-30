@@ -107,7 +107,7 @@ enum class SpeechLangMode(
     val label: String,
     val localeTag: String
 ) {
-    AUTO("auto", "Auto", "hi-IN"),
+    AUTO("auto", "Auto", "en-IN"),
     HI("hi", "HI", "hi-IN"),
     EN("en", "EN", "en-IN");
 
@@ -147,12 +147,21 @@ data class JarvisLlmMessage(
     val content: String
 )
 
+data class LastAiError(
+    val providerName: String,
+    val httpStatusCode: Int? = null,
+    val message: String,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
 data class JarvisLlmResult(
     val success: Boolean,
     val content: String,
     val usedProvider: JarvisProvider? = null,
     val wasFallback: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val httpStatusCode: Int? = null,
+    val lastError: LastAiError? = null
 ) {
     val providerBadge: String?
         get() = usedProvider?.let { prov ->

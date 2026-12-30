@@ -27,7 +27,8 @@ data class JarvisTurnResponse(
     val providerBadge: String?,
     val confirmationChip: String? = null,
     val pendingAction: PendingJarvisAction? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val lastError: LastAiError? = null
 )
 
 /**
@@ -63,7 +64,8 @@ class JarvisAgentRepository(
             return@withContext JarvisTurnResponse(
                 assistantText = firstPass.errorMessage ?: "Unable to reach AI provider.",
                 providerBadge = firstPass.providerBadge,
-                isError = true
+                isError = true,
+                lastError = firstPass.lastError
             )
         }
 
@@ -111,12 +113,14 @@ class JarvisAgentRepository(
                     val cleaned = secondPass.content.replace(actionBlockRegex, "").trim()
                     JarvisTurnResponse(
                         assistantText = cleaned.ifBlank { visibleTextBeforeOrAfter.ifBlank { "Done." } },
-                        providerBadge = secondPass.providerBadge ?: firstPass.providerBadge
+                        providerBadge = secondPass.providerBadge ?: firstPass.providerBadge,
+                        lastError = secondPass.lastError ?: firstPass.lastError
                     )
                 } else {
                     JarvisTurnResponse(
                         assistantText = formatFallbackReadSummary(actionName, toolPayload),
-                        providerBadge = firstPass.providerBadge
+                        providerBadge = firstPass.providerBadge,
+                        lastError = secondPass.lastError ?: firstPass.lastError
                     )
                 }
             }
@@ -230,7 +234,9 @@ CRITICAL BEHAVIOR RULES:
    - Direct, practical, concise (2-5 short sentences or tight bullets). No fluff, no markdown tables.
 3. GENERAL Q&A:
    - For engineering, coding, study, math, or general questions, answer directly WITHOUT any `jarvis_action` block.
-4. APP ACTIONS (UNIFIED JSON PROTOCOL):
+4. INCOMPLETE OR AMBIGUOUS COMMANDS (SAFETY):
+   - If the user's message appears cut-off, incomplete, garbled, or ambiguous (e.g., missing subject, duration, task title, or status), do NOT execute any DB write action. Ask a single short clarifying question instead.
+5. APP ACTIONS (UNIFIED JSON PROTOCOL):
    - When the user asks about live Caliper data OR asks you to log/mark/add/remember/delete something inside Caliper, emit EXACTLY ONE fenced block:
 ```jarvis_action
 {"action":"<action_name>","params":{...}}
@@ -675,7 +681,15 @@ CRITICAL BEHAVIOR RULES:
         val dateStr = params.optString("date", "").ifBlank { today.toString() }
         val targetDate = parseDateSafe(dateStr, today)
         val timeStr = params.optString("time", "").trim()
-        val parsedTime = parseTimeSafe(timeStr)
+        val parsedTime = if (timeStr.isNotBlank()) {
+            parseTimeSafe(timeStr) ?: return JarvisTurnResponse(
+                assistantText = "I couldn't parse the time \"$timeStr\". Please use a format like 18:30 or 6:30 PM.",
+                providerBadge = providerBadge,
+                isError = true
+            )
+        } else {
+            null
+        }
         val dueMillis = LocalDateTime.of(targetDate, parsedTime ?: LocalTime.of(23, 59))
             .atZone(istZone)
             .toInstant()
@@ -823,14 +837,21 @@ CRITICAL BEHAVIOR RULES:
         val finalCategoryName = if (matchedCategory != null) {
             matchedCategory.name
         } else {
-            if (rawCategoryName.isNotBlank()) {
-                repository.addTimeCategory(
-                    name = fallbackCategoryName,
-                    impactType = inferredImpactType.key,
-                    colorHex = FocusLogic.defaultColorHexForImpact(inferredImpactType)
-                )
+            val existingForImpact = existingCategories.firstOrNull {
+                !it.isHidden &&
+                    it.isDefault &&
+                    it.impactType.equals(inferredImpactType.key, ignoreCase = true)
+            } ?: existingCategories.firstOrNull {
+                !it.isHidden &&
+                    it.impactType.equals(inferredImpactType.key, ignoreCase = true)
             }
-            fallbackCategoryName
+            existingForImpact?.name ?: when (inferredImpactType) {
+                TimeImpactType.PRODUCTIVE -> "Self-Study"
+                TimeImpactType.ESSENTIAL -> "Room"
+                TimeImpactType.RECHARGE -> "YouTube / Media"
+                TimeImpactType.SLEEP -> "Night Sleep"
+                TimeImpactType.LEAK -> "Timepass"
+            }
         }
 
         val finalTitle = params.optString("title", "").trim().ifBlank { finalCategoryName }
@@ -976,11 +997,26 @@ CRITICAL BEHAVIOR RULES:
         repository.allSubjects.first()
             .filter { it.semesterId == semesterId }
             .let { subs ->
-                subs.firstOrNull { it.code.equals(query, ignoreCase = true) || it.name.equals(query, ignoreCase = true) }
-                    ?: subs.firstOrNull {
-                        it.code.contains(query, ignoreCase = true) ||
-                            it.name.contains(query, ignoreCase = true) ||
-                            query.contains(it.code, ignoreCase = true)
+                val cleanQuery = query.trim()
+                if (cleanQuery.isEmpty()) return@let null
+                // 1. Exact code or exact name match (case-insensitive)
+                subs.firstOrNull {
+                    it.code.equals(cleanQuery, ignoreCase = true) ||
+                        it.name.equals(cleanQuery, ignoreCase = true)
+                }
+                    // 2. Word-boundary subject code match inside query
+                    ?: subs.firstOrNull { sub ->
+                        val code = sub.code.trim()
+                        code.isNotEmpty() && Regex("\\b${Regex.escape(code)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleanQuery)
+                    }
+                    // 3. Name contains query (avoid 1-2 char accidental hits)
+                    ?: (if (cleanQuery.length >= 3) {
+                        subs.firstOrNull { it.name.contains(cleanQuery, ignoreCase = true) }
+                    } else null)
+                    // 4. Query contains full subject name (min 4 chars)
+                    ?: subs.firstOrNull { sub ->
+                        val name = sub.name.trim()
+                        name.length >= 4 && cleanQuery.contains(name, ignoreCase = true)
                     }
             }
 
@@ -1017,12 +1053,26 @@ CRITICAL BEHAVIOR RULES:
     }
 
     private fun parseTimeSafe(raw: String): LocalTime? {
-        if (raw.isBlank()) return null
-        return try {
-            LocalTime.parse(raw.trim())
-        } catch (_: Exception) {
-            null
+        val normalized = raw.trim()
+            .replace(Regex("\\s+"), " ")
+            .uppercase(java.util.Locale.ENGLISH)
+        if (normalized.isEmpty()) return null
+
+        val formatters = listOf(
+            DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("H:mm", java.util.Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("HH:mm:ss", java.util.Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("H:mm:ss", java.util.Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("h:mma", java.util.Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("h a", java.util.Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("ha", java.util.Locale.ENGLISH)
+        )
+        for (formatter in formatters) {
+            val parsed = runCatching { LocalTime.parse(normalized, formatter) }.getOrNull()
+            if (parsed != null) return parsed
         }
+        return null
     }
 
     private fun formatFallbackReadSummary(action: String, jsonPayload: String): String {

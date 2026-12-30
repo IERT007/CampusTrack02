@@ -42,6 +42,7 @@ fun SettingsHubDialog(
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
+    val colors = CaliperTheme.colors
 
     val isAudioEnabled by viewModel.isAudioEnabled.collectAsState()
     val isHapticsEnabled by viewModel.isHapticsEnabled.collectAsState()
@@ -91,7 +92,7 @@ fun SettingsHubDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xD905070B))
+                .background(colors.background.copy(alpha = 0.88f))
                 .padding(16.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -100,8 +101,8 @@ fun SettingsHubDialog(
                     .fillMaxWidth()
                     .fillMaxHeight(0.9f)
                     .testTag("settings_hub_dialog"),
-                backgroundColor = Color(0xF20C0E14),
-                borderColors = listOf(IceBlue.copy(alpha = 0.5f), GlassBorderBottom)
+                backgroundColor = colors.surface,
+                borderColors = listOf(colors.primaryAccent.copy(alpha = 0.45f), colors.border)
             ) {
                 Column(
                     modifier = Modifier
@@ -119,14 +120,14 @@ fun SettingsHubDialog(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(IceBlue.copy(alpha = 0.18f))
-                                    .border(1.dp, IceBlue.copy(alpha = 0.6f), RoundedCornerShape(10.dp)),
+                                    .background(colors.primaryAccent.copy(alpha = 0.16f))
+                                    .border(1.dp, colors.primaryAccent.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Tune,
                                     contentDescription = null,
-                                    tint = IceBlue,
+                                    tint = colors.primaryAccent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -136,12 +137,12 @@ fun SettingsHubDialog(
                                     text = "CALIPER SETTINGS",
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = TextPrimary
+                                    color = colors.textPrimary
                                 )
                                 Text(
                                     text = "Tactile Engine & OS Preferences",
                                     fontSize = 11.sp,
-                                    color = TextSecondary
+                                    color = colors.textSecondary
                                 )
                             }
                         }
@@ -153,7 +154,7 @@ fun SettingsHubDialog(
                             },
                             modifier = Modifier.size(32.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = TextMuted)
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = colors.textMuted)
                         }
                     }
 
@@ -171,14 +172,14 @@ fun SettingsHubDialog(
                             text = "AUDIO & TACTILE ENGINE",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = IceBlue,
+                            color = colors.primaryAccent,
                             letterSpacing = 1.sp
                         )
 
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = Color(0x0AFFFFFF),
-                            borderColors = listOf(GlassBorderTop, GlassBorderBottom)
+                            backgroundColor = colors.surfaceVariant,
+                            borderColors = listOf(colors.border, colors.border)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 // Procedural Audio Effects Toggle
@@ -192,22 +193,22 @@ fun SettingsHubDialog(
                                             text = "Procedural Audio Tones",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = TextPrimary
+                                            color = colors.textPrimary
                                         )
                                         Text(
                                             text = "In-memory PCM synthesis for snaps, chimes, and thuds",
                                             fontSize = 11.sp,
-                                            color = TextSecondary
+                                            color = colors.textSecondary
                                         )
                                     }
                                     Switch(
                                         checked = isAudioEnabled,
                                         onCheckedChange = { viewModel.setAudioEnabled(it) },
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.Black,
-                                            checkedTrackColor = SageMint,
-                                            uncheckedThumbColor = TextMuted,
-                                            uncheckedTrackColor = Color(0x22FFFFFF)
+                                            checkedThumbColor = colors.onPrimaryAccent,
+                                            checkedTrackColor = colors.safeGreen,
+                                            uncheckedThumbColor = colors.textMuted,
+                                            uncheckedTrackColor = colors.border
                                         )
                                     )
                                 }
@@ -221,42 +222,42 @@ fun SettingsHubDialog(
                                             onClick = { CaliperSoundManager.playSnap() },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x1A38BDF8)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.14f)),
                                             contentPadding = PaddingValues(vertical = 4.dp)
                                         ) {
-                                            Text("Snap", fontSize = 10.sp, color = IceBlue)
+                                            Text("Snap", fontSize = 10.sp, color = colors.primaryAccent)
                                         }
                                         Button(
                                             onClick = { CaliperSoundManager.playSuccess() },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x1A34D399)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen.copy(alpha = 0.14f)),
                                             contentPadding = PaddingValues(vertical = 4.dp)
                                         ) {
-                                            Text("Success", fontSize = 10.sp, color = SageMint)
+                                            Text("Success", fontSize = 10.sp, color = colors.safeGreen)
                                         }
                                         Button(
                                             onClick = { CaliperSoundManager.playThud() },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x1AFB7185)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed.copy(alpha = 0.14f)),
                                             contentPadding = PaddingValues(vertical = 4.dp)
                                         ) {
-                                            Text("Thud", fontSize = 10.sp, color = SoftCoral)
+                                            Text("Thud", fontSize = 10.sp, color = colors.dangerRed)
                                         }
                                         Button(
                                             onClick = { CaliperSoundManager.playAlert() },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x1AFBBF24)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.warnAmber.copy(alpha = 0.14f)),
                                             contentPadding = PaddingValues(vertical = 4.dp)
                                         ) {
-                                            Text("Alert", fontSize = 10.sp, color = MutedAmber)
+                                            Text("Alert", fontSize = 10.sp, color = colors.warnAmber)
                                         }
                                     }
                                 }
 
-                                HorizontalDivider(color = Color(0x1AFFFFFF))
+                                HorizontalDivider(color = colors.divider)
 
                                 // Tactile Vernier Haptic Feedback Toggle
                                 Row(
@@ -269,22 +270,22 @@ fun SettingsHubDialog(
                                             text = "Tactile Vernier Haptics",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = TextPrimary
+                                            color = colors.textPrimary
                                         )
                                         Text(
                                             text = "Micro tick pulses and resistance feedback",
                                             fontSize = 11.sp,
-                                            color = TextSecondary
+                                            color = colors.textSecondary
                                         )
                                     }
                                     Switch(
                                         checked = isHapticsEnabled,
                                         onCheckedChange = { viewModel.setHapticsEnabled(it) },
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.Black,
-                                            checkedTrackColor = SageMint,
-                                            uncheckedThumbColor = TextMuted,
-                                            uncheckedTrackColor = Color(0x22FFFFFF)
+                                            checkedThumbColor = colors.onPrimaryAccent,
+                                            checkedTrackColor = colors.safeGreen,
+                                            uncheckedThumbColor = colors.textMuted,
+                                            uncheckedTrackColor = colors.border
                                         )
                                     )
                                 }
@@ -296,14 +297,14 @@ fun SettingsHubDialog(
                             text = "DISPLAY & TIME FORMAT",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = IceBlue,
+                            color = colors.primaryAccent,
                             letterSpacing = 1.sp
                         )
 
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = Color(0x0AFFFFFF),
-                            borderColors = listOf(GlassBorderTop, GlassBorderBottom)
+                            backgroundColor = colors.surfaceVariant,
+                            borderColors = listOf(colors.border, colors.border)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 // Time Format Toggle (12h vs 24h)
@@ -317,27 +318,27 @@ fun SettingsHubDialog(
                                             text = "24-Hour Time Format",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = TextPrimary
+                                            color = colors.textPrimary
                                         )
                                         Text(
                                             text = if (is24HourFormat) "Displaying military time (e.g. 14:00)" else "Displaying 12-hour clock (e.g. 02:00 PM)",
                                             fontSize = 11.sp,
-                                            color = TextSecondary
+                                            color = colors.textSecondary
                                         )
                                     }
                                     Switch(
                                         checked = is24HourFormat,
                                         onCheckedChange = { viewModel.set24HourFormat(it) },
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.Black,
-                                            checkedTrackColor = IceBlue,
-                                            uncheckedThumbColor = TextMuted,
-                                            uncheckedTrackColor = Color(0x22FFFFFF)
+                                            checkedThumbColor = colors.onPrimaryAccent,
+                                            checkedTrackColor = colors.primaryAccent,
+                                            uncheckedThumbColor = colors.textMuted,
+                                            uncheckedTrackColor = colors.border
                                         )
                                     )
                                 }
 
-                                HorizontalDivider(color = Color(0x1AFFFFFF))
+                                HorizontalDivider(color = colors.divider)
 
                                 // Visual Theme Selection
                                 Column {
@@ -345,7 +346,7 @@ fun SettingsHubDialog(
                                         text = "Interface Theme",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = TextPrimary
+                                        color = colors.textPrimary
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Row(
@@ -359,10 +360,13 @@ fun SettingsHubDialog(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (isSelected) IceBlue.copy(alpha = 0.2f) else Color(0x12FFFFFF))
+                                                    .background(
+                                                        if (isSelected) colors.primaryAccent.copy(alpha = 0.18f)
+                                                        else colors.surface
+                                                    )
                                                     .border(
                                                         1.dp,
-                                                        if (isSelected) IceBlue else Color.Transparent,
+                                                        if (isSelected) colors.primaryAccent else colors.border,
                                                         RoundedCornerShape(8.dp)
                                                     )
                                                     .clickable { viewModel.setSelectedTheme(theme) }
@@ -373,7 +377,7 @@ fun SettingsHubDialog(
                                                     text = theme,
                                                     fontSize = 11.sp,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (isSelected) IceBlue else TextSecondary
+                                                    color = if (isSelected) colors.primaryAccent else colors.textSecondary
                                                 )
                                             }
                                         }
@@ -387,25 +391,25 @@ fun SettingsHubDialog(
                             text = "NOTIFICATIONS & HEADS-UP",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = IceBlue,
+                            color = colors.primaryAccent,
                             letterSpacing = 1.sp
                         )
 
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = Color(0x0AFFFFFF),
-                            borderColors = listOf(GlassBorderTop, GlassBorderBottom)
+                            backgroundColor = colors.surfaceVariant,
+                            borderColors = listOf(colors.border, colors.border)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.Alarm, contentDescription = null, tint = SageMint, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Alarm, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
-                                        Text("07:30 AM Daily Schedule Briefing", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                                        Text("Sends morning lecture and room numbers summary", fontSize = 10.sp, color = TextSecondary)
+                                        Text("07:30 AM Daily Schedule Briefing", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                        Text("Sends morning lecture and room numbers summary", fontSize = 10.sp, color = colors.textSecondary)
                                     }
                                 }
 
@@ -413,11 +417,11 @@ fun SettingsHubDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = IceBlue, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
-                                        Text("10-Minute Pre-Lecture Heads-Up", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                                        Text("Vibrates and informs class before start time", fontSize = 10.sp, color = TextSecondary)
+                                        Text("10-Minute Pre-Lecture Heads-Up", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                        Text("Vibrates and informs class before start time", fontSize = 10.sp, color = colors.textSecondary)
                                     }
                                 }
 
@@ -425,11 +429,11 @@ fun SettingsHubDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.AssignmentLate, contentDescription = null, tint = MutedAmber, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.AssignmentLate, contentDescription = null, tint = colors.warnAmber, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
-                                        Text("24h & 2h Submission Countdown Alerts", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                                        Text("Persistent alarms for Drawing Sheets & Lab files", fontSize = 10.sp, color = TextSecondary)
+                                        Text("24h & 2h Submission Countdown Alerts", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                        Text("Persistent alarms for Drawing Sheets & Lab files", fontSize = 10.sp, color = colors.textSecondary)
                                     }
                                 }
 
@@ -442,9 +446,9 @@ fun SettingsHubDialog(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0x2238BDF8))
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.16f))
                                 ) {
-                                    Text("Dispatch Test Notification", color = IceBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Dispatch Test Notification", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -454,26 +458,26 @@ fun SettingsHubDialog(
                             text = "DATA & AUTO-VAULT STORAGE",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = IceBlue,
+                            color = colors.primaryAccent,
                             letterSpacing = 1.sp
                         )
 
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = Color(0x0AFFFFFF),
-                            borderColors = listOf(GlassBorderTop, GlassBorderBottom)
+                            backgroundColor = colors.surfaceVariant,
+                            borderColors = listOf(colors.border, colors.border)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
                                     text = "Silent Auto-Vault Active",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = SageMint
+                                    color = colors.safeGreen
                                 )
                                 Text(
                                     text = "Every attendance change automatically synchronizes to context.filesDir/caliper_vault_snapshot.json without user friction.",
                                     fontSize = 11.sp,
-                                    color = TextSecondary
+                                    color = colors.textSecondary
                                 )
 
                                 Row(
@@ -487,12 +491,12 @@ fun SettingsHubDialog(
                                         },
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = IceBlue.copy(alpha = 0.2f)),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, IceBlue.copy(alpha = 0.6f))
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent.copy(alpha = 0.18f)),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.6f))
                                     ) {
-                                        Icon(Icons.Default.FileDownload, contentDescription = null, tint = IceBlue, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.FileDownload, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Export JSON", color = IceBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text("Export JSON", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
 
                                     Button(
@@ -502,12 +506,12 @@ fun SettingsHubDialog(
                                         },
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = SageMint.copy(alpha = 0.2f)),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, SageMint.copy(alpha = 0.6f))
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen.copy(alpha = 0.18f)),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.safeGreen.copy(alpha = 0.6f))
                                     ) {
-                                        Icon(Icons.Default.FileUpload, contentDescription = null, tint = SageMint, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.FileUpload, contentDescription = null, tint = colors.safeGreen, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Restore JSON", color = SageMint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text("Restore JSON", color = colors.safeGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
 
@@ -523,11 +527,11 @@ fun SettingsHubDialog(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0x18FFFFFF))
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.surface)
                                 ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Copy Full JSON to Clipboard", color = TextPrimary, fontSize = 11.sp)
+                                    Text("Copy Full JSON to Clipboard", color = colors.textPrimary, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -537,26 +541,26 @@ fun SettingsHubDialog(
                             text = "INSTITUTIONAL CURRICULUM",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = SoftCoral,
+                            color = colors.dangerRed,
                             letterSpacing = 1.sp
                         )
 
                         GlassCard(
                             modifier = Modifier.fillMaxWidth(),
-                            backgroundColor = SoftCoral.copy(alpha = 0.08f),
-                            borderColors = listOf(SoftCoral.copy(alpha = 0.5f), GlassBorderBottom)
+                            backgroundColor = colors.dangerRed.copy(alpha = 0.08f),
+                            borderColors = listOf(colors.dangerRed.copy(alpha = 0.45f), colors.border)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = "Reset & Load IERT Default Timetable",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = SoftCoral
+                                    color = colors.dangerRed
                                 )
                                 Text(
                                     text = "Injects the standard 7 subjects for IERT Mechanical (Tool Engg) 3rd Sem (ME-301, ME-302, ME-303W, ED-301, CS-301, ME-304, ME-305L) with clean 0-attendance.",
                                     fontSize = 11.sp,
-                                    color = TextSecondary
+                                    color = colors.textSecondary
                                 )
 
                                 if (!showResetConfirmation) {
@@ -565,11 +569,11 @@ fun SettingsHubDialog(
                                             CaliperSoundManager.playAlert()
                                             showResetConfirmation = true
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = SoftCoral.copy(alpha = 0.2f)),
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed.copy(alpha = 0.16f)),
                                         shape = RoundedCornerShape(8.dp),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, SoftCoral)
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.dangerRed)
                                     ) {
-                                        Text("Re-Initialize Curriculum", color = SoftCoral, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text("Re-Initialize Curriculum", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                 } else {
                                     Row(
@@ -585,19 +589,19 @@ fun SettingsHubDialog(
                                                 Toast.makeText(context, "IERT Default curriculum loaded!", Toast.LENGTH_SHORT).show()
                                             },
                                             modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.buttonColors(containerColor = SoftCoral),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed),
                                             shape = RoundedCornerShape(8.dp)
                                         ) {
-                                            Text("Confirm Reset", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            Text("Confirm Reset", color = MaterialTheme.colorScheme.onError, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
 
                                         Button(
                                             onClick = { showResetConfirmation = false },
                                             modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x22FFFFFF)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceVariant),
                                             shape = RoundedCornerShape(8.dp)
                                         ) {
-                                            Text("Cancel", color = TextSecondary, fontSize = 11.sp)
+                                            Text("Cancel", color = colors.textSecondary, fontSize = 11.sp)
                                         }
                                     }
                                 }
@@ -615,13 +619,13 @@ fun SettingsHubDialog(
                                 text = "CALIPER • ACADEMIC OPERATING SYSTEM",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = IceBlue,
+                                color = colors.primaryAccent,
                                 letterSpacing = 1.sp
                             )
                             Text(
-                                text = "Version 2.0 • Offline-First • Room & Glance Engine",
+                                text = "Version 2.4.4 • Offline-First • Room Engine",
                                 fontSize = 10.sp,
-                                color = TextMuted
+                                color = colors.textMuted
                             )
                         }
                     }
