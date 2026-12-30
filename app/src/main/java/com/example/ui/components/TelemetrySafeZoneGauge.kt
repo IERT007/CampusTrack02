@@ -12,20 +12,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.CaliperTheme
 
 @Composable
 fun TelemetrySafeZoneGauge(
     percentage: Float,
     modifier: Modifier = Modifier
 ) {
+    val colors = CaliperTheme.colors
     val animatedProgress by animateFloatAsState(
         targetValue = (percentage / 100f).coerceIn(0f, 1f),
-        animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioMediumBouncy)
+        animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "telemetry_gauge_progress"
     )
+
+    val trackColor = colors.surfaceVariant
+    val gradientColors = listOf(colors.dangerRed, colors.warnAmber, colors.safeGreen)
+    val needleColor = colors.textPrimary
+    val hubBgColor = colors.background
 
     Canvas(modifier = modifier.fillMaxWidth().height(160.dp)) {
         val centerOffset = Offset(size.width / 2f, size.height - 16.dp.toPx())
@@ -34,7 +41,7 @@ fun TelemetrySafeZoneGauge(
 
         // Background Track Cavity
         drawArc(
-            color = Color.White.copy(alpha = 0.05f),
+            color = trackColor,
             startAngle = 180f,
             sweepAngle = 180f,
             useCenter = false,
@@ -45,9 +52,7 @@ fun TelemetrySafeZoneGauge(
 
         // Dynamic Telemetry Gradient Arc
         drawArc(
-            brush = Brush.horizontalGradient(
-                colors = listOf(Color(0xFFEF4444), Color(0xFFF59E0B), Color(0xFF22C55E))
-            ),
+            brush = Brush.horizontalGradient(colors = gradientColors),
             startAngle = 180f,
             sweepAngle = animatedProgress * 180f,
             useCenter = false,
@@ -67,7 +72,7 @@ fun TelemetrySafeZoneGauge(
             (centerOffset.y + (radius + strokeWidth) * Math.sin(markerAngleRad)).toFloat()
         )
         drawLine(
-            color = Color.White,
+            color = needleColor,
             start = innerMarker,
             end = outerMarker,
             strokeWidth = 2.dp.toPx(),
@@ -83,13 +88,13 @@ fun TelemetrySafeZoneGauge(
         )
 
         drawLine(
-            color = Color.White,
+            color = needleColor,
             start = centerOffset,
             end = needleTip,
             strokeWidth = 2.5.dp.toPx(),
             cap = StrokeCap.Round
         )
-        drawCircle(color = Color.White, radius = 5.dp.toPx(), center = centerOffset)
-        drawCircle(color = Color(0xFF080A0F), radius = 2.5.dp.toPx(), center = centerOffset)
+        drawCircle(color = needleColor, radius = 5.dp.toPx(), center = centerOffset)
+        drawCircle(color = hubBgColor, radius = 2.5.dp.toPx(), center = centerOffset)
     }
 }

@@ -8,6 +8,7 @@ import android.view.SoundEffectConstants
 import android.view.View
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -23,7 +24,7 @@ object CaliperSoundManager {
     @Volatile
     var isAudioEnabled: Boolean = true
 
-    private val audioScope = CoroutineScope(Dispatchers.Default)
+    private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /**
      * Plays Android's native system UI click sound if audio is enabled.
@@ -37,6 +38,7 @@ object CaliperSoundManager {
         if (!isAudioEnabled) return
 
         audioScope.launch {
+            var track: AudioTrack? = null
             try {
                 val sampleRate = 44100
                 // Warm, ear-soothing low-amplitude filtered impulses (no harsh piercing frequencies)
@@ -73,7 +75,7 @@ object CaliperSoundManager {
                     buffer[i] = amplitude.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
 
-                val track = AudioTrack.Builder()
+                track = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -94,10 +96,11 @@ object CaliperSoundManager {
                 track.write(buffer, 0, buffer.size)
                 track.play()
                 delay(durationMs.toLong() + 25L)
-                track.stop()
-                track.release()
             } catch (_: Exception) {
                 // Gracefully ignore if audio hardware is busy or unavailable
+            } finally {
+                runCatching { track?.stop() }
+                runCatching { track?.release() }
             }
         }
     }

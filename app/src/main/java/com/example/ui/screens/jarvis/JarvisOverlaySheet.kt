@@ -101,7 +101,8 @@ fun JarvisAssistantSheetContent(
     viewModel: MainViewModel,
     onDismiss: () -> Unit,
     onOpenSettingsVault: () -> Unit,
-    autoStartListening: Boolean = false
+    autoStartListening: Boolean = false,
+    autoListenRequestId: Int = 0
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -115,8 +116,11 @@ fun JarvisAssistantSheetContent(
 
     var inputText by remember { mutableStateOf("") }
     var isListening by remember { mutableStateOf(false) }
+    var isFinishingSpeech by remember { mutableStateOf(false) }
     var partialSpeech by remember { mutableStateOf("") }
-    var autoListenConsumed by remember { mutableStateOf(false) }
+    var preCaptureInputText by remember { mutableStateOf("") }
+    var micHint by remember { mutableStateOf<String?>(null) }
+    var lastHandledAutoListenKey by remember { mutableStateOf(-1) }
 
     val listState = rememberLazyListState()
 
@@ -126,29 +130,72 @@ fun JarvisAssistantSheetContent(
         }
     }
 
-    val speechRecognizer = remember {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+    var speechRecognizer by remember(context) {
+        mutableStateOf(
+            if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            } else null
+        )
+    }
+
+    fun mergeTranscript(prefix: String, spoken: String): String {
+        val cleanSpoken = spoken.trim()
+        val cleanPrefix = prefix.trimEnd()
+        return when {
+            cleanSpoken.isEmpty() -> cleanPrefix
+            cleanPrefix.isEmpty() -> cleanSpoken
+            else -> "$cleanPrefix $cleanSpoken"
+        }
+    }
+
+    fun recreateSpeechRecognizer() {
+        val old = speechRecognizer
+        speechRecognizer = null
+        try {
+            old?.cancel()
+            old?.destroy()
+        } catch (_: Exception) {}
+        speechRecognizer = if (SpeechRecognizer.isRecognitionAvailable(context)) {
             SpeechRecognizer.createSpeechRecognizer(context)
         } else null
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(context) {
         onDispose {
             try {
                 speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
             } catch (_: Exception) {}
+            speechRecognizer = null
             viewModel.stopJarvisSpeech()
         }
     }
 
+    fun cancelSpeechCapture() {
+        try {
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {}
+        inputText = preCaptureInputText
+        isListening = false
+        isFinishingSpeech = false
+        partialSpeech = ""
+        micHint = null
+    }
+
     fun startSpeechCapture() {
+        if (speechRecognizer == null && SpeechRecognizer.isRecognitionAvailable(context)) {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        }
         val sr = speechRecognizer
         if (sr == null) {
-            Toast.makeText(context, "Speech recognition not available on this device", Toast.LENGTH_SHORT).show()
+            micHint = "Speech recognition not available on this device."
             return
         }
         viewModel.stopJarvisSpeech()
+        preCaptureInputText = inputText.trimEnd()
+        partialSpeech = ""
+        micHint = null
+        isFinishingSpeech = false
         val langTag = vaultState.speechLangMode.localeTag
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -156,37 +203,72 @@ fun JarvisAssistantSheetContent(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4000L)
         }
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 isListening = true
+                isFinishingSpeech = false
                 partialSpeech = ""
+                micHint = null
             }
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() {
+                isListening = true
+                isFinishingSpeech = false
+            }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
-                isListening = false
+                isFinishingSpeech = true
             }
             override fun onError(error: Int) {
+                val hadPartial = partialSpeech.isNotBlank()
                 isListening = false
+                isFinishingSpeech = false
                 partialSpeech = ""
-                if (error != SpeechRecognizer.ERROR_CLIENT && error != SpeechRecognizer.ERROR_NO_MATCH) {
-                    Toast.makeText(context, "Mic error ($error). Try again.", Toast.LENGTH_SHORT).show()
+                when (error) {
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_AUDIO -> {
+                        if (!hadPartial) inputText = preCaptureInputText
+                        recreateSpeechRecognizer()
+                        micHint = "Mic reset — tap mic to try again."
+                    }
+                    SpeechRecognizer.ERROR_NO_MATCH -> {
+                        inputText = preCaptureInputText
+                        micHint = "Didn't catch that — tap mic to try again."
+                    }
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        inputText = preCaptureInputText
+                        micHint = "No speech detected — tap mic and speak."
+                    }
+                    SpeechRecognizer.ERROR_CLIENT -> {
+                        // Benign cancel/stop transition
+                    }
+                    else -> {
+                        micHint = "Mic error ($error) — tap mic to try again."
+                    }
                 }
             }
             override fun onResults(results: Bundle?) {
                 isListening = false
+                isFinishingSpeech = false
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                 partialSpeech = ""
                 if (spoken.isNotBlank()) {
-                    inputText = ""
-                    viewModel.sendJarvisPrompt(spoken)
+                    inputText = mergeTranscript(preCaptureInputText, spoken)
+                    micHint = null
+                } else {
+                    micHint = "Didn't catch that — tap mic to try again."
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (partial.isNotBlank()) partialSpeech = partial
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                if (partial.isNotBlank()) {
+                    partialSpeech = partial
+                    inputText = mergeTranscript(preCaptureInputText, partial)
+                }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -194,7 +276,9 @@ fun JarvisAssistantSheetContent(
             sr.startListening(intent)
         } catch (_: Exception) {
             isListening = false
-            Toast.makeText(context, "Unable to start microphone", Toast.LENGTH_SHORT).show()
+            isFinishingSpeech = false
+            recreateSpeechRecognizer()
+            micHint = "Unable to start microphone — try again."
         }
     }
 
@@ -204,13 +288,15 @@ fun JarvisAssistantSheetContent(
         if (granted) {
             startSpeechCapture()
         } else {
+            micHint = "Microphone permission is required for voice input."
             Toast.makeText(context, "Microphone permission is required for voice input", Toast.LENGTH_SHORT).show()
         }
     }
 
-    LaunchedEffect(autoStartListening) {
-        if (autoStartListening && !autoListenConsumed) {
-            autoListenConsumed = true
+    LaunchedEffect(autoStartListening, autoListenRequestId) {
+        val triggerKey = if (autoListenRequestId > 0) autoListenRequestId else 0
+        if (autoStartListening && triggerKey != lastHandledAutoListenKey) {
+            lastHandledAutoListenKey = triggerKey
             delay(280)
             val hasPerm = ContextCompat.checkSelfPermission(
                 context,
@@ -491,23 +577,37 @@ fun JarvisAssistantSheetContent(
                 item {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
                             .background(colors.surfaceVariant)
                             .border(0.5.dp, colors.border, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
                             color = colors.primaryAccent
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "${persona.displayName} is thinking...",
                             color = colors.textSecondary,
                             fontSize = 12.sp
                         )
+                        TextButton(
+                            onClick = { viewModel.cancelJarvisRequest() },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(26.dp)
+                                .testTag("jarvis_cancel_request_btn")
+                        ) {
+                            Text(
+                                text = "Stop",
+                                color = colors.dangerRed,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -528,7 +628,7 @@ fun JarvisAssistantSheetContent(
                             .clip(RoundedCornerShape(12.dp))
                             .background(colors.surfaceVariant)
                             .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
-                            .clickable(enabled = !isBusy) {
+                            .clickable(enabled = !isBusy && !isListening) {
                                 CaliperSoundManager.playSnap(view)
                                 CaliperHapticManager.tick(context)
                                 viewModel.sendJarvisPrompt(prompt)
@@ -555,7 +655,7 @@ fun JarvisAssistantSheetContent(
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.primaryAccent.copy(alpha = 0.14f))
                     .border(0.5.dp, colors.primaryAccent, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -568,22 +668,69 @@ fun JarvisAssistantSheetContent(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = partialSpeech.ifBlank { "Listening (${vaultState.speechLangMode.label})..." },
+                        text = when {
+                            isFinishingSpeech -> "Finishing..."
+                            partialSpeech.isNotBlank() -> partialSpeech
+                            else -> "Listening (${vaultState.speechLangMode.label})..."
+                        },
                         color = colors.primaryAccent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2
                     )
                 }
-                TextButton(
-                    onClick = {
-                        speechRecognizer?.stopListening()
-                        isListening = false
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text("Stop", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { cancelSpeechCapture() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("jarvis_cancel_speech_btn")
+                    ) {
+                        Text("Cancel", color = colors.dangerRed, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (!isFinishingSpeech) {
+                        TextButton(
+                            onClick = {
+                                isFinishingSpeech = true
+                                try {
+                                    speechRecognizer?.stopListening()
+                                } catch (_: Exception) {
+                                    isListening = false
+                                    isFinishingSpeech = false
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("jarvis_done_speech_btn")
+                        ) {
+                            Text("Done", color = colors.primaryAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
+            }
+        } else if (!micHint.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceVariant)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                    .clickable { micHint = null }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = micHint.orEmpty(),
+                    color = colors.textSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
             }
         }
 
@@ -665,7 +812,10 @@ fun JarvisAssistantSheetContent(
             ) {
                 OutlinedTextField(
                     value = inputText,
-                    onValueChange = { inputText = it },
+                    onValueChange = {
+                        inputText = it
+                        if (micHint != null) micHint = null
+                    },
                     placeholder = {
                         Text(
                             text = persona.widgetHint,
@@ -688,9 +838,10 @@ fun JarvisAssistantSheetContent(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
-                            if (inputText.isNotBlank() && !isBusy) {
+                            if (inputText.isNotBlank() && !isBusy && !isListening) {
                                 val q = inputText
                                 inputText = ""
+                                micHint = null
                                 viewModel.sendJarvisPrompt(q)
                             }
                         }
@@ -707,12 +858,18 @@ fun JarvisAssistantSheetContent(
                         .clip(CircleShape)
                         .background(if (isListening) colors.dangerRed else colors.surfaceVariant)
                         .border(0.5.dp, if (isListening) colors.dangerRed else colors.border, CircleShape)
-                        .clickable(enabled = !isBusy) {
+                        .clickable(enabled = !isBusy && !isFinishingSpeech) {
                             CaliperHapticManager.tick(context)
                             if (isListening) {
-                                speechRecognizer?.stopListening()
-                                isListening = false
+                                isFinishingSpeech = true
+                                try {
+                                    speechRecognizer?.stopListening()
+                                } catch (_: Exception) {
+                                    isListening = false
+                                    isFinishingSpeech = false
+                                }
                             } else {
+                                micHint = null
                                 val hasPerm = ContextCompat.checkSelfPermission(
                                     context,
                                     Manifest.permission.RECORD_AUDIO
@@ -729,26 +886,28 @@ fun JarvisAssistantSheetContent(
                 ) {
                     Icon(
                         imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                        contentDescription = if (isListening) "Stop listening" else "Speak to ${persona.displayName}",
+                        contentDescription = if (isListening) "Finish listening" else "Speak to ${persona.displayName}",
                         tint = if (isListening) colors.onPrimaryAccent else colors.primaryAccent,
                         modifier = Modifier.size(21.dp)
                     )
                 }
 
                 // Send Button (48dp minimum touch target)
+                val canSend = inputText.isNotBlank() && !isBusy && !isListening
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(
-                            if (inputText.isNotBlank() && !isBusy) colors.primaryAccent
+                            if (canSend) colors.primaryAccent
                             else colors.surfaceVariant
                         )
-                        .clickable(enabled = inputText.isNotBlank() && !isBusy) {
+                        .clickable(enabled = canSend) {
                             CaliperSoundManager.playSnap(view)
                             CaliperHapticManager.tick(context)
                             val q = inputText
                             inputText = ""
+                            micHint = null
                             viewModel.sendJarvisPrompt(q)
                         }
                         .testTag("jarvis_send_btn"),
@@ -757,7 +916,7 @@ fun JarvisAssistantSheetContent(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
                         contentDescription = "Send prompt",
-                        tint = if (inputText.isNotBlank() && !isBusy) colors.onPrimaryAccent else colors.textMuted,
+                        tint = if (canSend) colors.onPrimaryAccent else colors.textMuted,
                         modifier = Modifier.size(20.dp)
                     )
                 }

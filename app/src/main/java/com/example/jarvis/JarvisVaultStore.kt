@@ -23,7 +23,48 @@ class JarvisVaultStore(context: Context) {
     private val _state = MutableStateFlow(loadState())
     val state: StateFlow<JarvisVaultState> = _state.asStateFlow()
 
+    private val _lastError = MutableStateFlow(loadLastError())
+    val lastError: StateFlow<LastAiError?> = _lastError.asStateFlow()
+
     fun currentState(): JarvisVaultState = _state.value
+
+    private fun loadLastError(): LastAiError? {
+        val providerName = prefs.getString(KEY_LAST_ERROR_PROVIDER, null)?.takeIf { it.isNotBlank() } ?: return null
+        val rawMsg = prefs.getString(KEY_LAST_ERROR_MESSAGE, null)?.takeIf { it.isNotBlank() } ?: return null
+        val codeRaw = prefs.getInt(KEY_LAST_ERROR_HTTP_CODE, -1)
+        val ts = prefs.getLong(KEY_LAST_ERROR_TIMESTAMP, 0L)
+        return LastAiError(
+            providerName = providerName,
+            httpStatusCode = codeRaw.takeIf { it > 0 },
+            message = JarvisLlmClient.sanitizeErrorMessage(rawMsg),
+            timestampMillis = ts
+        )
+    }
+
+    fun recordLastError(error: LastAiError) {
+        val sanitized = JarvisLlmClient.sanitizeErrorMessage(error.message)
+        val clean = error.copy(
+            providerName = error.providerName.trim().ifBlank { "AI Provider" },
+            message = sanitized
+        )
+        prefs.edit()
+            .putString(KEY_LAST_ERROR_PROVIDER, clean.providerName)
+            .putInt(KEY_LAST_ERROR_HTTP_CODE, clean.httpStatusCode ?: -1)
+            .putString(KEY_LAST_ERROR_MESSAGE, clean.message)
+            .putLong(KEY_LAST_ERROR_TIMESTAMP, clean.timestampMillis)
+            .apply()
+        _lastError.value = clean
+    }
+
+    fun clearLastError() {
+        prefs.edit()
+            .remove(KEY_LAST_ERROR_PROVIDER)
+            .remove(KEY_LAST_ERROR_HTTP_CODE)
+            .remove(KEY_LAST_ERROR_MESSAGE)
+            .remove(KEY_LAST_ERROR_TIMESTAMP)
+            .apply()
+        _lastError.value = null
+    }
 
     private fun loadState(): JarvisVaultState {
         val providersMap = JarvisProvider.entries.associateWith { provider ->
@@ -95,5 +136,9 @@ class JarvisVaultStore(context: Context) {
         private const val KEY_VOICE_PROFILE = "voice_profile"
         private const val KEY_VOICE_REPLY_ENABLED = "voice_reply_enabled"
         private const val KEY_SPEECH_LANG_MODE = "speech_lang_mode"
+        private const val KEY_LAST_ERROR_PROVIDER = "last_error_provider"
+        private const val KEY_LAST_ERROR_HTTP_CODE = "last_error_http_code"
+        private const val KEY_LAST_ERROR_MESSAGE = "last_error_message"
+        private const val KEY_LAST_ERROR_TIMESTAMP = "last_error_timestamp"
     }
 }

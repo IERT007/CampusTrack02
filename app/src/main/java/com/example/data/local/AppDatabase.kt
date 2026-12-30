@@ -282,7 +282,10 @@ abstract class AppDatabase : RoomDatabase() {
                 arrayOf("Friends / Family", "ESSENTIAL", "#EC4899", 1, 0, 8),
                 arrayOf("Night Sleep", "SLEEP", "#6366F1", 1, 0, 9),
                 arrayOf("Afternoon Nap", "SLEEP", "#8B5CF6", 1, 0, 10),
-                arrayOf("Timepass", "LEAK", "#EF4444", 1, 0, 11)
+                arrayOf("YouTube / Media", "RECHARGE", "#0EA5E9", 1, 0, 11),
+                arrayOf("Walk / Relax", "RECHARGE", "#10B981", 1, 0, 12),
+                arrayOf("Entertainment", "RECHARGE", "#38BDF8", 1, 0, 13),
+                arrayOf("Timepass", "LEAK", "#EF4444", 1, 0, 14)
             )
             for (row in defaults) {
                 db.execSQL(

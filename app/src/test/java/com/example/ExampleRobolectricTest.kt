@@ -66,22 +66,35 @@ class ExampleRobolectricTest {
 
   @Test
   fun `verify dual theme engine color palettes`() {
-    val monoColors = com.example.ui.theme.MonochromeDarkColors
-    val normalColors = com.example.ui.theme.NormalPsychologyColors
+    val monoColors = com.example.ui.theme.tokensForPreset(
+      com.example.ui.theme.CaliperThemePreset.PURE_MONOCHROME,
+      isDark = true
+    )
+    val iceDarkColors = com.example.ui.theme.tokensForPreset(
+      com.example.ui.theme.CaliperThemePreset.OBSIDIAN_ICE,
+      isDark = true
+    )
+    val iceLightColors = com.example.ui.theme.tokensForPreset(
+      com.example.ui.theme.CaliperThemePreset.OBSIDIAN_ICE,
+      isDark = false
+    )
 
     assertEquals(true, monoColors.isMonochrome)
-    assertEquals(false, normalColors.isMonochrome)
+    assertEquals(false, iceDarkColors.isMonochrome)
+    assertEquals(true, iceDarkColors.isDark)
+    assertEquals(false, iceLightColors.isDark)
 
     // Base surface checks
-    assertEquals(com.example.ui.theme.MonochromePureBlack, monoColors.baseSurface)
-    assertEquals(com.example.ui.theme.PsychologyDarkSlate, normalColors.baseSurface)
+    assertEquals(com.example.ui.theme.PureMonochromeTokens.background, monoColors.background)
+    assertEquals(com.example.ui.theme.ObsidianIceTokens.background, iceDarkColors.background)
+    assertEquals(com.example.ui.theme.ObsidianIceLightTokens.background, iceLightColors.background)
 
-    // Semantic colors in normal mode
-    assertEquals(com.example.ui.theme.PsychologyGreen, normalColors.safeZone)
-    assertEquals(com.example.ui.theme.PsychologyBlue, normalColors.scheduledLecture)
-    assertEquals(com.example.ui.theme.PsychologyOrange, normalColors.deadlineWarning)
-    assertEquals(com.example.ui.theme.PsychologyRed, normalColors.bunkDanger)
-    assertEquals(com.example.ui.theme.PsychologyGold, normalColors.streakGold)
+    // Semantic tokens
+    assertEquals(com.example.ui.theme.ObsidianIceSafe, iceDarkColors.safeGreen)
+    assertEquals(com.example.ui.theme.ObsidianIceAccent, iceDarkColors.primaryAccent)
+    assertEquals(com.example.ui.theme.ObsidianIceWarn, iceDarkColors.warnAmber)
+    assertEquals(com.example.ui.theme.ObsidianIceDanger, iceDarkColors.dangerRed)
+    assertEquals(5, com.example.ui.theme.CaliperThemePreset.entries.size)
   }
 
   @Test
@@ -94,12 +107,13 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `verify 3-tab navigation engine configuration`() {
-    val tabs = com.example.ui.navigation.AppTab.values()
-    assertEquals(3, tabs.size)
+  fun `verify 4-tab navigation engine configuration`() {
+    val tabs = com.example.ui.navigation.AppTab.entries
+    assertEquals(4, tabs.size)
     assertEquals(com.example.ui.navigation.AppTab.TODAY, tabs[0])
     assertEquals(com.example.ui.navigation.AppTab.SAFE_ZONE, tabs[1])
-    assertEquals(com.example.ui.navigation.AppTab.AUDIT, tabs[2])
+    assertEquals(com.example.ui.navigation.AppTab.FOCUS, tabs[2])
+    assertEquals(com.example.ui.navigation.AppTab.AUDIT, tabs[3])
   }
 
   @Test
@@ -114,9 +128,34 @@ class ExampleRobolectricTest {
       maxMarks = 20.0
     )
 
-    val scorePercent = (testRecord.marksObtained / testRecord.maxMarks) * 100.0
+    val obtained = requireNotNull(testRecord.marksObtained)
+    val scorePercent = (obtained / testRecord.maxMarks) * 100.0
     assertEquals(90.0, scorePercent, 0.01)
     assertEquals(true, scorePercent >= 75.0)
+
+    val pendingRecord = testRecord.copy(id = 2L, marksObtained = null)
+    assertEquals(null, pendingRecord.marksObtained)
+  }
+
+  @Test
+  fun `verify exam entity non-null fields`() {
+    val exam = com.example.data.local.entity.ExamEntity(
+      id = 1L,
+      date = "2027-01-25",
+      subjectName = "Manufacturing Process",
+      startTime = "09:30",
+      endTime = "12:30",
+      room = "Exam Hall A",
+      examType = "End-Sem",
+      semesterId = 1L
+    )
+
+    assertEquals("2027-01-25", exam.date)
+    assertEquals("Manufacturing Process", exam.subjectName)
+    assertEquals("09:30", exam.startTime)
+    assertEquals("12:30", exam.endTime)
+    assertEquals("Exam Hall A", exam.room)
+    assertEquals("End-Sem", exam.examType)
   }
 
   @Test

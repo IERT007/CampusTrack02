@@ -1130,7 +1130,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.warnAmber)
                 ) {
-                    Text("Reload", color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text("Reload", color = colors.onPrimaryAccent, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1158,7 +1158,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.dangerRed)
                 ) {
-                    Text("Wipe", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Wipe", color = MaterialTheme.colorScheme.onError, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {

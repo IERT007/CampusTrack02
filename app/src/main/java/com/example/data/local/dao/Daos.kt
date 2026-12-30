@@ -231,6 +231,9 @@ interface QuickNoteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: QuickNoteEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotes(notes: List<QuickNoteEntity>)
+
     @Update
     suspend fun updateNote(note: QuickNoteEntity)
 
@@ -297,11 +300,17 @@ interface CustomActivityDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertActivity(activity: CustomActivityEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertActivities(activities: List<CustomActivityEntity>)
+
     @Delete
     suspend fun deleteActivity(activity: CustomActivityEntity)
 
     @Query("DELETE FROM custom_activities WHERE id = :id")
     suspend fun deleteActivityById(id: Long)
+
+    @Query("DELETE FROM custom_activities")
+    suspend fun deleteAllActivities()
 }
 
 

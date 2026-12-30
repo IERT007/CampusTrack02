@@ -2137,6 +2137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
     val jarvisVaultState: StateFlow<JarvisVaultState> = jarvisVaultStore.state
+    val lastAiError: StateFlow<LastAiError?> = jarvisVaultStore.lastError
 
     val isJarvisSpeaking: StateFlow<Boolean> = jarvisVoiceEngine.isSpeaking
 
@@ -2145,6 +2146,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isJarvisBusy = MutableStateFlow(false)
     val isJarvisBusy: StateFlow<Boolean> = _isJarvisBusy.asStateFlow()
+
+    private var jarvisRequestJob: kotlinx.coroutines.Job? = null
 
     private val _jarvisProviderTestStatus = MutableStateFlow<Map<JarvisProvider, ProviderTestStatus>>(emptyMap())
     val jarvisProviderTestStatus: StateFlow<Map<JarvisProvider, ProviderTestStatus>> = _jarvisProviderTestStatus.asStateFlow()
@@ -2163,7 +2166,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isJarvisBusy.value = true
         jarvisVoiceEngine.stop()
 
-        viewModelScope.launch {
+        jarvisRequestJob?.cancel()
+        jarvisRequestJob = viewModelScope.launch {
+            val currentJob = coroutineContext[kotlinx.coroutines.Job]
             try {
                 val vault = jarvisVaultStore.currentState()
                 val currentPersona = assistantPersona.value
@@ -2173,6 +2178,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     vault = vault,
                     persona = currentPersona
                 )
+                turn.lastError?.let { jarvisVaultStore.recordLastError(it) }
+
                 val botMsg = JarvisChatMessage(
                     id = UUID.randomUUID().toString(),
                     isUser = false,
@@ -2187,17 +2194,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!turn.isError && vault.voiceReplyEnabled) {
                     jarvisVoiceEngine.speak(turn.assistantText, vault.voiceProfile, currentPersona)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
+                val safeMsg = JarvisLlmClient.sanitizeErrorMessage(
+                    e.localizedMessage ?: "Something went wrong while contacting Jarvis."
+                )
+                jarvisVaultStore.recordLastError(
+                    LastAiError(
+                        providerName = jarvisVaultStore.currentState().primaryProvider.displayName,
+                        httpStatusCode = null,
+                        message = safeMsg
+                    )
+                )
                 _jarvisMessages.value = _jarvisMessages.value + JarvisChatMessage(
                     id = UUID.randomUUID().toString(),
                     isUser = false,
-                    text = e.localizedMessage ?: "Something went wrong while contacting Jarvis.",
+                    text = safeMsg,
                     isError = true
                 )
             } finally {
-                _isJarvisBusy.value = false
+                if (jarvisRequestJob === currentJob) {
+                    jarvisRequestJob = null
+                    _isJarvisBusy.value = false
+                }
             }
         }
+    }
+
+    fun cancelJarvisRequest() {
+        jarvisRequestJob?.cancel()
+        jarvisRequestJob = null
+        jarvisVoiceEngine.stop()
+        _isJarvisBusy.value = false
+    }
+
+    fun clearLastAiError() {
+        jarvisVaultStore.clearLastError()
     }
 
     fun confirmJarvisAction(messageId: String) {
@@ -2235,7 +2268,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearJarvisChat() {
-        jarvisVoiceEngine.stop()
+        cancelJarvisRequest()
         _jarvisMessages.value = emptyList()
     }
 
@@ -2318,7 +2351,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             provider to ProviderTestStatus(isTesting = true, success = null, message = "Testing...")
         )
         viewModelScope.launch {
-            val (ok, msg) = jarvisLlmClient.testProvider(config)
+            val res = jarvisLlmClient.testProviderDetailed(config)
+            val ok = res.success && res.content.isNotBlank()
+            val msg = if (ok) "Connected (${config.effectiveModel})" else (res.errorMessage ?: "Connection failed")
+            if (!ok) {
+                res.lastError?.let { jarvisVaultStore.recordLastError(it) }
+            }
             _jarvisProviderTestStatus.value = _jarvisProviderTestStatus.value + (
                 provider to ProviderTestStatus(isTesting = false, success = ok, message = msg)
             )
@@ -2451,9 +2489,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     systemPrompt = systemPrompt,
                     messages = listOf(JarvisLlmMessage(role = "user", content = userMessage)),
                     temperature = 0.2,
-                    maxTokens = 1100,
+                    maxTokens = JarvisLlmClient.DEEP_AUDIT_MAX_TOKENS,
                     forcedProvider = forcedProvider
                 )
+                llmResult.lastError?.let { jarvisVaultStore.recordLastError(it) }
 
                 if (llmResult.success && llmResult.content.isNotBlank()) {
                     val nowLabel = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"))
@@ -2488,11 +2527,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     com.example.audio.CaliperSoundManager.playThud()
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
+                val safeMsg = JarvisLlmClient.sanitizeErrorMessage(
+                    e.localizedMessage ?: "Unexpected error while running AI Audit."
+                )
+                jarvisVaultStore.recordLastError(
+                    LastAiError(
+                        providerName = forcedProvider?.displayName ?: vault.primaryProvider.displayName,
+                        httpStatusCode = null,
+                        message = safeMsg
+                    )
+                )
                 _aiDeepAuditState.value = _aiDeepAuditState.value.copy(
                     selectedRange = range,
                     isLoading = false,
-                    errorMessage = e.localizedMessage ?: "Unexpected error while running AI Audit."
+                    errorMessage = safeMsg
                 )
                 com.example.audio.CaliperSoundManager.playThud()
             }
@@ -2557,6 +2608,8 @@ Do NOT wrap your response in JSON. Do NOT add a long intro or outro.
 
     override fun onCleared() {
         super.onCleared()
+        jarvisRequestJob?.cancel()
+        jarvisRequestJob = null
         jarvisVoiceEngine.release()
     }
 }

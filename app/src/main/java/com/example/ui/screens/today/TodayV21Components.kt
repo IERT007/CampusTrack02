@@ -88,12 +88,13 @@ fun TodaysFocusTodoCard(
     onToggleHabit: (habitId: Long) -> Unit = {},
     onOpenFullSheet: () -> Unit,
     onQuickAddFocus: () -> Unit = onOpenFullSheet,
+    onOpenTodo: () -> Unit = onOpenFullSheet,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val colors = CaliperTheme.colors
-    val today = remember { LocalDate.now() }
+    val today = remember { LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")) }
     val todayStr = remember(today) { today.format(DateTimeFormatter.ISO_LOCAL_DATE) }
 
     val completedHabitIdsToday = remember(habitLogs, todayStr) {
@@ -110,76 +111,41 @@ fun TodaysFocusTodoCard(
         }
     }
 
+    // Show ALL incomplete To-Dos sorted by priority: Overdue -> Due Today -> Upcoming / Undated
     val prioritizedPendingTodos = remember(tasks) {
         prioritizeTodoTasks(tasks).filter { !it.task.isCompleted }
     }
 
-    val todayRelevantTodos = remember(prioritizedPendingTodos, todayStr) {
-        prioritizedPendingTodos.filter { item ->
-            item.bucket == TodoUrgencyBucket.OVERDUE ||
-                item.bucket == TodoUrgencyBucket.DUE_TODAY ||
-                item.task.scheduledDate == todayStr
-        }
+    val overdueCount = remember(prioritizedPendingTodos) {
+        prioritizedPendingTodos.count { it.bucket == TodoUrgencyBucket.OVERDUE }
     }
 
-    val overdueCount = remember(todayRelevantTodos) {
-        todayRelevantTodos.count { it.bucket == TodoUrgencyBucket.OVERDUE }
-    }
-
-    val combinedTodayItems = remember(todayRelevantTodos, pendingScheduledHabitsToday, subjects) {
-        val result = mutableListOf<TodayFocusRowItem>()
-
-        // 1. Overdue To-Dos first
-        todayRelevantTodos
-            .filter { it.bucket == TodoUrgencyBucket.OVERDUE }
-            .forEach { item ->
-                val subj = subjects.find { it.id == item.task.subjectId }
-                result.add(
-                    TodayFocusRowItem.TodoItem(
-                        task = item.task,
-                        subjectCode = subj?.code,
-                        formattedDue = item.formattedDue,
-                        badgeText = "Overdue",
-                        isOverdue = true
-                    )
-                )
+    val visibleTodos = remember(prioritizedPendingTodos, subjects) {
+        prioritizedPendingTodos.take(4).map { item ->
+            val subj = subjects.find { it.id == item.task.subjectId }
+            val isOverdue = item.bucket == TodoUrgencyBucket.OVERDUE
+            val isDueToday = item.bucket == TodoUrgencyBucket.DUE_TODAY || item.task.scheduledDate == todayStr
+            val chipLabel = when {
+                isOverdue -> item.badgeText.ifBlank { "Overdue" }
+                isDueToday -> "Today"
+                else -> item.badgeText.ifBlank { "Upcoming" }
             }
-
-        // 2. Pending Habits scheduled for Today
-        pendingScheduledHabitsToday.forEach { habit ->
-            val subj = subjects.find { it.id == habit.subjectId }
-            result.add(
-                TodayFocusRowItem.HabitItem(
-                    habit = habit,
-                    categoryLabel = FocusCategory.fromKey(habit.category).label,
-                    subjectCode = subj?.code,
-                    reminderTimeLabel = habit.reminderTimeMinutes?.let { FocusLogic.formatMinuteOfDay(it) },
-                    recurrenceLabel = if (habit.isAlternateDay) "Alt" else "Habit"
-                )
+            Triple(
+                TodayFocusRowItem.TodoItem(
+                    task = item.task,
+                    subjectCode = subj?.code?.takeIf { it.isNotBlank() },
+                    formattedDue = item.formattedDue,
+                    badgeText = chipLabel,
+                    isOverdue = isOverdue
+                ),
+                isDueToday,
+                item.bucket
             )
         }
-
-        // 3. Due-Today / Scheduled-Today To-Dos
-        todayRelevantTodos
-            .filter { it.bucket != TodoUrgencyBucket.OVERDUE }
-            .forEach { item ->
-                val subj = subjects.find { it.id == item.task.subjectId }
-                result.add(
-                    TodayFocusRowItem.TodoItem(
-                        task = item.task,
-                        subjectCode = subj?.code,
-                        formattedDue = item.formattedDue,
-                        badgeText = item.badgeText,
-                        isOverdue = false
-                    )
-                )
-            }
-
-        result
     }
 
-    val topItems = remember(combinedTodayItems) { combinedTodayItems.take(3) }
-    val totalPendingToday = combinedTodayItems.size
+    val totalPendingTodoCount = prioritizedPendingTodos.size
+    val totalPendingAll = totalPendingTodoCount + pendingScheduledHabitsToday.size
 
     Box(
         modifier = modifier
@@ -194,7 +160,7 @@ fun TodaysFocusTodoCard(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            // Header row: left navigates to Focus tab, right quick '+' opens UnifiedFocusAddSheet
+            // Header row: left navigates to Focus, right has View all + Quick Add '+'
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -207,7 +173,7 @@ fun TodaysFocusTodoCard(
                         .clickable {
                             CaliperSoundManager.playSnap(view)
                             CaliperHapticManager.tick(context)
-                            onOpenFullSheet()
+                            onOpenTodo()
                         }
                         .padding(vertical = 2.dp)
                         .testTag("todays_focus_header"),
@@ -224,7 +190,8 @@ fun TodaysFocusTodoCard(
                         text = "Today's Focus",
                         color = colors.textPrimary,
                         fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                     if (overdueCount > 0) {
                         Spacer(modifier = Modifier.width(7.dp))
@@ -239,58 +206,75 @@ fun TodaysFocusTodoCard(
                             text = "$overdueCount Overdue",
                             color = colors.dangerRed,
                             fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
-                    } else if (totalPendingToday > 0) {
+                    } else if (totalPendingAll > 0) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "($totalPendingToday)",
+                            text = "($totalPendingAll)",
                             color = colors.textSecondary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = "Open Focus",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
-                // Quick '+' pill -> UnifiedFocusAddSheet
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
-                        .clickable {
-                            CaliperSoundManager.playSnap(view)
-                            CaliperHapticManager.tick(context)
-                            onQuickAddFocus()
-                        }
-                        .testTag("todays_focus_quick_add_btn"),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Quick Add Habit or To-Do",
-                        tint = colors.primaryAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (totalPendingTodoCount > 0) {
+                        Text(
+                            text = "View all ($totalPendingTodoCount)",
+                            color = colors.primaryAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    CaliperSoundManager.playSnap(view)
+                                    CaliperHapticManager.tick(context)
+                                    onOpenTodo()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("todays_focus_view_all_todo_btn")
+                        )
+                    }
+
+                    // Quick '+' pill -> UnifiedFocusAddSheet
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(colors.primaryAccent.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                            .clickable {
+                                CaliperSoundManager.playSnap(view)
+                                CaliperHapticManager.tick(context)
+                                onQuickAddFocus()
+                            }
+                            .testTag("todays_focus_quick_add_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Quick Add Task or Habit",
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
-            if (topItems.isEmpty()) {
+            if (visibleTodos.isEmpty() && pendingScheduledHabitsToday.isEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (habits.isEmpty() && prioritizedPendingTodos.isEmpty()) {
-                        "No habits or tasks scheduled for today. Tap + to add one."
+                    text = if (habits.isEmpty() && tasks.isEmpty()) {
+                        "No pending tasks or habits. Tap + to add one."
                     } else {
-                        "All habits & tasks for today are done. Tap to open Focus."
+                        "All tasks & today's habits are complete."
                     },
                     color = colors.textSecondary,
                     fontSize = 11.5.sp
@@ -298,176 +282,467 @@ fun TodaysFocusTodoCard(
             } else {
                 Spacer(modifier = Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    topItems.forEachIndexed { index, item ->
-                        when (item) {
-                            is TodayFocusRowItem.HabitItem -> {
+                    visibleTodos.forEachIndexed { index, (item, isDueToday, _) ->
+                        val chipTint = when {
+                            item.isOverdue -> colors.dangerRed
+                            isDueToday -> colors.primaryAccent
+                            else -> colors.textSecondary
+                        }
+                        val chipBg = when {
+                            item.isOverdue -> colors.dangerRed.copy(alpha = 0.12f)
+                            isDueToday -> colors.primaryAccent.copy(alpha = 0.12f)
+                            else -> colors.surfaceVariant
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    CaliperSoundManager.playSuccess()
+                                    CaliperHapticManager.successClick(context)
+                                    onToggleTask(item.task.id, true)
+                                }
+                                .padding(vertical = 4.dp, horizontal = 2.dp)
+                                .testTag("focus_todo_row_${item.task.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceVariant)
+                                    .border(
+                                        1.2.dp,
+                                        if (item.isOverdue) colors.dangerRed.copy(alpha = 0.75f)
+                                        else colors.textSecondary.copy(alpha = 0.45f),
+                                        CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {}
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            CaliperSoundManager.playSuccess()
-                                            CaliperHapticManager.successClick(context)
-                                            onToggleHabit(item.habit.id)
-                                        }
-                                        .padding(vertical = 4.dp, horizontal = 2.dp)
-                                        .testTag("focus_habit_row_${item.habit.id}"),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.surfaceVariant)
-                                            .border(
-                                                1.3.dp,
-                                                colors.primaryAccent.copy(alpha = 0.7f),
-                                                CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {}
-
-                                    Spacer(modifier = Modifier.width(10.dp))
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.habit.title,
-                                            color = colors.textPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = buildString {
-                                                if (item.subjectCode != null) append("${item.subjectCode} • ")
-                                                append(item.categoryLabel)
-                                                append(" • ")
-                                                append(FocusLogic.recurrenceLabel(item.habit))
-                                                if (item.reminderTimeLabel != null) {
-                                                    append(" • ")
-                                                    append(item.reminderTimeLabel)
-                                                }
-                                            },
-                                            color = colors.textSecondary,
-                                            fontSize = 10.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    if (item.isOverdue) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.dangerRed)
                                         )
                                     }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.primaryAccent.copy(alpha = 0.12f))
-                                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = item.recurrenceLabel,
-                                            color = colors.primaryAccent,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
+                                    Text(
+                                        text = item.task.title,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (item.subjectCode != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(colors.primaryAccent.copy(alpha = 0.12f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(
+                                                text = item.subjectCode,
+                                                color = colors.primaryAccent,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
+                                    Text(
+                                        text = buildString {
+                                            if (item.subjectCode == null) {
+                                                append("${FocusCategory.fromKey(item.task.category).label} • ")
+                                            }
+                                            append(item.formattedDue.ifBlank { "No due date" })
+                                        },
+                                        color = if (item.isOverdue) colors.dangerRed.copy(alpha = 0.85f) else colors.textSecondary,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
 
-                            is TodayFocusRowItem.TodoItem -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            CaliperSoundManager.playSuccess()
-                                            CaliperHapticManager.successClick(context)
-                                            onToggleTask(item.task.id, true)
-                                        }
-                                        .padding(vertical = 4.dp, horizontal = 2.dp)
-                                        .testTag("focus_todo_row_${item.task.id}"),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.surfaceVariant)
-                                            .border(
-                                                1.2.dp,
-                                                colors.textSecondary.copy(alpha = 0.45f),
-                                                CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {}
+                            Spacer(modifier = Modifier.width(8.dp))
 
-                                    Spacer(modifier = Modifier.width(10.dp))
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            if (item.isOverdue) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(colors.dangerRed)
-                                                )
-                                            }
-                                            Text(
-                                                text = item.task.title,
-                                                color = colors.textPrimary,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            text = buildString {
-                                                if (item.subjectCode != null) {
-                                                    append("${item.subjectCode} • ")
-                                                } else {
-                                                    append("${FocusCategory.fromKey(item.task.category).label} • ")
-                                                }
-                                                append(item.formattedDue)
-                                            },
-                                            color = if (item.isOverdue) colors.dangerRed.copy(alpha = 0.85f) else colors.textSecondary,
-                                            fontSize = 10.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.surfaceVariant)
-                                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = item.badgeText,
-                                            color = if (item.isOverdue) colors.dangerRed else colors.textSecondary,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(chipBg)
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = item.badgeText,
+                                    color = chipTint,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
                             }
                         }
 
-                        if (index < topItems.lastIndex) {
+                        if (index < visibleTodos.lastIndex || pendingScheduledHabitsToday.isNotEmpty()) {
                             HorizontalDivider(
                                 color = colors.border,
                                 thickness = 0.5.dp
                             )
                         }
+                    }
+
+                    // Keep up to 2 pending habits due today accessible directly below To-Dos
+                    val visibleHabits = pendingScheduledHabitsToday.take(2)
+                    visibleHabits.forEachIndexed { hIdx, habit ->
+                        val subj = subjects.find { it.id == habit.subjectId }
+                        val reminderLabel = habit.reminderTimeMinutes?.let { FocusLogic.formatMinuteOfDay(it) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    CaliperSoundManager.playSuccess()
+                                    CaliperHapticManager.successClick(context)
+                                    onToggleHabit(habit.id)
+                                }
+                                .padding(vertical = 4.dp, horizontal = 2.dp)
+                                .testTag("focus_habit_row_${habit.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceVariant)
+                                    .border(
+                                        1.3.dp,
+                                        colors.primaryAccent.copy(alpha = 0.7f),
+                                        CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {}
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = habit.title,
+                                    color = colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (subj != null && subj.code.isNotBlank()) append("${subj.code} • ")
+                                        append(FocusCategory.fromKey(habit.category).label)
+                                        append(" • ")
+                                        append(FocusLogic.recurrenceLabel(habit))
+                                        if (reminderLabel != null) append(" • $reminderLabel")
+                                    },
+                                    color = colors.textSecondary,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.primaryAccent.copy(alpha = 0.12f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = if (habit.isAlternateDay) "Alt" else "Habit",
+                                    color = colors.primaryAccent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        if (hIdx < visibleHabits.lastIndex) {
+                            HorizontalDivider(
+                                color = colors.border,
+                                thickness = 0.5.dp
+                            )
+                        }
+                    }
+
+                    if (pendingScheduledHabitsToday.size > 2) {
+                        Text(
+                            text = "+${pendingScheduledHabitsToday.size - 2} more habit(s) in Focus",
+                            color = colors.textSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onOpenFullSheet() }
+                                .padding(vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact Upcoming Exam Countdown Card with inline expandable Exam Date Sheet.
+ * Displays the nearest upcoming exam (date >= today IST) and expands to list all upcoming exams.
+ */
+@Composable
+fun UpcomingExamCountdownCard(
+    upcomingExams: List<ExamEntity>,
+    today: LocalDate,
+    onAddExam: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (upcomingExams.isEmpty()) return
+
+    val context = LocalContext.current
+    val view = LocalView.current
+    val colors = CaliperTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    val sortedWithCountdown = remember(upcomingExams, today) {
+        val dateFmt = DateTimeFormatter.ofPattern("dd MMM", java.util.Locale.ENGLISH)
+        upcomingExams
+            .sortedWith(compareBy({ it.date }, { it.startTime }))
+            .map { exam ->
+                val examDate = runCatching { LocalDate.parse(exam.date) }.getOrNull()
+                val daysLeft = examDate?.let { ChronoUnit.DAYS.between(today, it) } ?: 0L
+                val shortDate = examDate?.format(dateFmt) ?: exam.date
+                Triple(exam, daysLeft.coerceAtLeast(0L), shortDate)
+            }
+    }
+
+    val (nearestExam, nearestDays, nearestShortDate) = sortedWithCountdown.first()
+    val nearestLabel = when (nearestDays) {
+        0L -> "Today"
+        1L -> "Tomorrow"
+        else -> "$nearestDays Days Left"
+    }
+    val urgencyColor = when {
+        nearestDays <= 3L -> colors.dangerRed
+        nearestDays <= 10L -> colors.warnAmber
+        else -> colors.primaryAccent
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.border, RoundedCornerShape(20.dp))
+            .testTag("upcoming_exam_countdown_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    CaliperSoundManager.playSnap(view)
+                    CaliperHapticManager.tick(context)
+                    expanded = !expanded
+                }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(urgencyColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.School,
+                        contentDescription = null,
+                        tint = urgencyColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Next Exam: ${nearestExam.subjectName}",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$nearestLabel ($nearestShortDate • ${nearestExam.startTime})",
+                        color = urgencyColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surfaceVariant)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "${sortedWithCountdown.size}",
+                        color = colors.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse exam sheet" else "Expand exam sheet",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HorizontalDivider(color = colors.border, thickness = 0.5.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "EXAM DATE SHEET",
+                        color = colors.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                    TextButton(
+                        onClick = {
+                            CaliperSoundManager.playSnap(view)
+                            onAddExam()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .height(28.dp)
+                            .testTag("exam_sheet_add_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "Add Exam",
+                            color = colors.primaryAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                sortedWithCountdown.forEachIndexed { idx, (exam, daysLeft, shortDate) ->
+                    val pillText = when (daysLeft) {
+                        0L -> "Today"
+                        1L -> "1d"
+                        else -> "${daysLeft}d"
+                    }
+                    val pillColor = when {
+                        daysLeft <= 3L -> colors.dangerRed
+                        daysLeft <= 10L -> colors.warnAmber
+                        else -> colors.primaryAccent
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceVariant)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = exam.subjectName,
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$shortDate • ${exam.startTime}–${exam.endTime} • ${exam.room}",
+                                color = colors.textSecondary,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(pillColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = pillText,
+                                color = pillColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (idx < sortedWithCountdown.lastIndex) {
+                        Spacer(modifier = Modifier.height(0.dp))
                     }
                 }
             }

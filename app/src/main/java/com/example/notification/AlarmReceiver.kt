@@ -6,7 +6,10 @@ import android.content.Intent
 import com.example.data.DataStoreManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
  * AlarmReceiver — Handles BOOT_COMPLETED rescheduling (Morning Briefing + End-of-Day Check-In)
@@ -41,15 +44,19 @@ class AlarmReceiver : BroadcastReceiver() {
             }
 
             Intent.ACTION_BOOT_COMPLETED -> {
-                NotificationHelper.createNotificationChannels(context)
-                NotificationHelper.scheduleDailyMorningBriefing(context)
+                val appContext = context.applicationContext
+                NotificationHelper.createNotificationChannels(appContext)
+                NotificationHelper.scheduleDailyMorningBriefing(appContext)
                 val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
-                        val ds = DataStoreManager(context)
-                        if (ds.getEodReminderEnabledDirect()) {
-                            NotificationHelper.scheduleDailyEodCheckIn(context, ds.getEodReminderTimeDirect())
+                        withTimeout(8_000L) {
+                            val ds = DataStoreManager(appContext)
+                            if (ds.getEodReminderEnabledDirect()) {
+                                NotificationHelper.scheduleDailyEodCheckIn(appContext, ds.getEodReminderTimeDirect())
+                            }
                         }
+                    } catch (_: TimeoutCancellationException) {
                     } catch (_: Exception) {
                     } finally {
                         pendingResult.finish()
